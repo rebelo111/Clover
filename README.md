@@ -1,0 +1,49 @@
+# Clover - Smalland save editor
+
+Clover is a save editor for **Smalland: Survive the Wilds**. It opens a character save (`.plr`) in a simple window and lets you edit your stats, inventory and tamed creatures, then write the save back.
+
+**Single-player only. Close the game and back up your save before editing.**
+
+## Features
+
+- **Character:** health, energy, food, level, XP, attributes and available points, Teleport to Encampment.
+- **Inventory:** view, edit, add (538 items) and delete items. Stacks cap at 50, 40 slots.
+- **Companions:** edit stats and points, revive, add (52 creature types), duplicate, delete.
+- **Traits:** add or remove up to 3 traits per creature from a list of 23.
+- **Colors:** edit a creature's three colors, Rust gecko preset (geckos only), save your own presets.
+- **Undo / Redo** for every change (Ctrl+Z / Ctrl+Y, up to 100 steps).
+- Learns new creatures, items and traits from any save you open.
+
+## Notes and limits
+
+- Only character `.plr` saves are supported, not world `.wld` files.
+- Creatures marked *(untested)* or *(guessed name)* may not work in game. Test on a backup.
+- Character points per level (3) is an estimate. Creature points per level (2) was confirmed in game.
+- Made with saves from game version 2.3.1. A game update may change the save format.
+- Colors have only been seen on geckos.
+
+## Run from source
+
+Requires Python 3 with tkinter (on Windows, keep "tcl/tk and IDLE" enabled in the python.org installer).
+
+```
+python smalland_gui.py
+```
+
+or double-click `run_editor.bat`. The command-line version is `smalland_edit.py` (`python smalland_edit.py --help`).
+
+## Build the Windows program
+
+1. Install Python 3 from python.org (tick "Add Python to PATH", keep "tcl/tk and IDLE").
+2. Double-click `build_clover.bat`.
+3. You get `dist\Clover\Clover.exe` and `dist\Clover.zip`.
+
+It makes a folder build with UPX off, which triggers fewer antivirus false positives than a single-file exe. If a scanner still flags it, report a false positive to that vendor.
+
+## Settings files
+
+Clover stores what it learns and your color presets in your user folder: `.smalland_editor_species.json`, `.smalland_editor_items.json`, `.smalland_editor_traits.json`, `.smalland_editor_colors.json`. Delete them any time.
+
+## Disclaimer
+
+Unofficial fan tool, not affiliated with the game's developers. Use at your own risk and keep backups of your saves.

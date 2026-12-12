@@ -1,0 +1,2326 @@
+#!/usr/bin/env python3
+"""
+smalland_edit.py - save editor for Smalland: Survive the Wild (.plr / .wld)
+
+Smalland saves are zlib-compressed blocks containing a JSON document. This tool
+unpacks them, makes small in-place text edits (nothing else in the file is
+touched), and repacks them in the same format. Unedited saves repack
+byte-for-byte identical to the original.
+
+  python smalland_edit.py show   link.plr
+  python smalland_edit.py set    link.plr health 100
+  python smalland_edit.py set    link.plr level 25
+  python smalland_edit.py set    link.plr strength 12
+  python smalland_edit.py qty    link.plr Chitin 99          # name or item Id
+  python smalland_edit.py qty    link.plr all 50             # every stackable item
+  python smalland_edit.py dur    link.plr all 500            # every tool/weapon
+  python smalland_edit.py encampment link.plr                # send player to their encampment on load
+  python smalland_edit.py companions link.plr                # list tamed creatures
+  python smalland_edit.py revive     link.plr gecko          # revive a companion
+  python smalland_edit.py delcompanion link.plr gecko     # delete a companion completely
+  python smalland_edit.py dupcompanion link.plr gecko     # make an exact copy of a companion
+  python smalland_edit.py add        link.plr ladybug --level 3 --name Spot [--to stable]
+  python smalland_edit.py add        link.plr gecko --color rust   # the rust-colored gecko
+  python smalland_edit.py addtrait   link.plr gecko sturdy   # up to 3 traits per creature
+  python smalland_edit.py deltrait   link.plr gecko sturdy
+  python smalland_edit.py setcolor   link.plr gecko "#CD5129" "#FF8566" "#FFA891"
+  python smalland_edit.py setcolor   link.plr gecko default   # remove custom colors
+  python smalland_edit.py additem    link.plr Wood --qty 50   # put an item in a free slot
+  python smalland_edit.py delitem    link.plr 550181          # delete an inventory item by id
+  python smalland_edit.py export link.plr link.json          # full JSON for manual edits
+  python smalland_edit.py import link.plr link.json
+
+Stats for `set`: health, energy, food, level, xp,
+                 strength, dexterity, constitution, endurance, intelligence
+
+Close the game first. A .bak backup is made the first time a file is edited in
+place; use -o NEWFILE to write somewhere else instead.
+"""
+import argparse
+import json
+import os
+import re
+import shutil
+import struct
+import sys
+import zlib
+
+TAG = 0x9E2A83C1
+CHUNK = 131072
+NUM = r"-?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?"
+ATTRS = ["strength", "dexterity", "constitution", "endurance", "intelligence"]
+
+
+# ---------------------------------------------------------------- file format
+def unpack(d):
+    p, out = 0, b""
+    while p < len(d):
+        tag, _chunk, _ctot, utot = struct.unpack_from("<QQQQ", d, p)
+        if tag != TAG:
+            raise SystemExit("Not a Smalland save (bad block header).")
+        p += 32
+        tbl, got = [], 0
+        while got < utot:
+            c, u = struct.unpack_from("<QQ", d, p)
+            p += 16
+            tbl.append((c, u))
+            got += u
+        for c, u in tbl:
+            out += zlib.decompress(d[p:p + c])
+            p += c
+    return out
+
+
+def pack(raw):
+    out = b""
+    for i in range(0, len(raw), CHUNK):
+        u = raw[i:i + CHUNK]
+        c = zlib.compress(u, 6)
+        out += struct.pack("<QQQQ", TAG, CHUNK, len(c), len(u))
+        out += struct.pack("<QQ", len(c), len(u)) + c
+    return out
+
+
+def load(path):
+    raw = unpack(open(path, "rb").read())
+    n = struct.unpack_from("<i", raw, 4)[0]
+    kind = raw[8:8 + n - 1].decode()
+    p = 8 + n
+    L = struct.unpack_from("<i", raw, p)[0]
+    p += 4
+    if L >= 0:
+        raise SystemExit("Unexpected save layout (JSON is not UTF-16).")
+    text = raw[p:p + (-L - 1) * 2].decode("utf-16-le")
+    return kind, text
+
+
+def build(kind, text):
+    k = kind.encode() + b"\0"
+    body = struct.pack("<i", len(k)) + k
+    t = text.encode("utf-16-le") + b"\0\0"
+    body += struct.pack("<i", -(len(text) + 1)) + t
+    return pack(struct.pack("<i", len(body)) + body)
+
+
+def write(path, kind, text, out, original):
+    json.loads(text)  # refuse to write invalid JSON
+    data = build(kind, text)
+    if out == original and not os.path.exists(original + ".bak"):
+        shutil.copy2(original, original + ".bak")
+    open(out, "wb").write(data)
+
+
+# ------------------------------------------------------------------ editing
+def fmt(v, as_int):
+    f = float(v)
+    if as_int or f == int(f):
+        return str(int(round(f)))
+    return repr(f)
+
+
+def sub_one(text, pattern, newval, group=1, what=""):
+    ms = list(re.finditer(pattern, text))
+    if len(ms) != 1:
+        raise SystemExit(f"Couldn't find a unique '{what}' in this save "
+                         f"({len(ms)} matches).")
+    m = ms[0]
+    old = m.group(group)
+    return text[:m.start(group)] + newval + text[m.end(group):], old
+
+
+def player_region(text):
+    i = text.find('"PlayerCharacter"')
+    if i < 0:
+        raise SystemExit("No PlayerCharacter section in this file.")
+    return i
+
+
+def set_stat(text, stat, value):
+    stat = stat.lower()
+    if stat in ATTRS:
+        key = "CA_Player_" + stat.capitalize()
+        return sub_one(text, rf'"{key}":({NUM})', fmt(value, True), 1, stat)
+    if stat in ("level", "xp"):
+        pat = rf'"Level":({NUM}),"XP":({NUM}),"Attributes"'
+        return sub_one(text, pat, fmt(value, True), 1 if stat == "level" else 2, stat)
+    if stat in ("health", "energy"):
+        i = player_region(text)
+        pat = rf'"Health":({NUM}),"Energy":({NUM}),"OwningPlayer"'
+        m = re.compile(pat).search(text, i)
+        if not m:
+            raise SystemExit("Couldn't find health/energy.")
+        g = 1 if stat == "health" else 2
+        old = m.group(g)
+        return text[:m.start(g)] + fmt(value, False) + text[m.end(g):], old
+    if stat == "food":
+        i = player_region(text)
+        m = re.compile(rf'"Food":({NUM})').search(text, i)
+        if not m:
+            raise SystemExit("Couldn't find food.")
+        return text[:m.start(1)] + fmt(value, False) + text[m.end(1):], m.group(1)
+    raise SystemExit("Unknown stat. Options: health energy food level xp "
+                     + " ".join(ATTRS))
+
+
+def items(text):
+    j = json.loads(text)
+    S = j["Serialize"]
+    pre = j["Preserialize"]
+    rows = []
+    groups = [("inventory", pre["PlayerInventory"]["InventoryItems"]),
+              ("equipped", pre["PlayerEquipment"]["EquippedItems"])]
+    for where, lst in groups:
+        for it in lst:
+            i = str(it["Id"])
+            d = S.get(i, {})
+            name = re.sub(r"^BPI_|_C$", "", it["Class"].rsplit(".", 1)[-1])
+            rows.append({"id": i, "name": name, "where": where,
+                         "qty": d.get("Quantity"), "dur": d.get("Durability")})
+    return rows
+
+
+MAX_STACK = 50          # most items one inventory slot can hold
+
+
+def cap_quantity(value):
+    """Return (quantity, was_capped). Anything above MAX_STACK becomes MAX_STACK."""
+    try:
+        f = float(value)
+    except (TypeError, ValueError):
+        raise SystemExit("Quantity must be a number.")
+    if f < 1:
+        raise SystemExit("Quantity must be at least 1 (use Delete Item to remove an "
+                         "item).")
+    if f > MAX_STACK:
+        return MAX_STACK, True
+    return int(round(f)), False
+
+
+def set_item_field(text, item_id, field, value, as_int):
+    if field == "Quantity":
+        value, _capped = cap_quantity(value)
+    pat = rf'("{item_id}":\{{[^{{}}]*?"{field}":)({NUM})'
+    m = re.search(pat, text)
+    if not m:
+        raise SystemExit(f"Item {item_id} has no {field}.")
+    return text[:m.start(2)] + fmt(value, as_int) + text[m.end(2):], m.group(2)
+
+
+def pick(rows, who, field):
+    if who.lower() == "all":
+        return [r for r in rows if r[field] is not None]
+    if who.isdigit():
+        hit = [r for r in rows if r["id"] == who]
+    else:
+        hit = [r for r in rows if r["name"].lower() == who.lower()]
+        if not hit:
+            hit = [r for r in rows if who.lower() in r["name"].lower()]
+    hit = [r for r in hit if r[field] is not None]
+    if not hit:
+        raise SystemExit(f"No item matching '{who}' with a {field}. Try 'show'.")
+    return hit
+
+
+# ----------------------------------------------------------------- location
+# The save stores one player position, "LVPL" (inside the death-state data).
+# The game checks it when loading, and if it doesn't accept it, it relocates the
+# player to their claimed great-tree encampment ("You have been moved!").
+# We use that: write a position the game rejects (100 m above where you were
+# last recorded, i.e. in mid-air) so it sends you to the encampment.
+LVPL_RE = re.compile(rf'"LVPL":"X=({NUM}) Y=({NUM}) Z=({NUM})"')
+ENCAMPMENT_LIFT_CM = 10000.0
+
+
+def get_lvpl(text):
+    m = LVPL_RE.search(text)
+    return tuple(float(g) for g in m.groups()) if m else None
+
+
+def set_lvpl(text, x, y, z):
+    ms = list(LVPL_RE.finditer(text))
+    if len(ms) != 1:
+        raise SystemExit("Couldn't find this save's location field (LVPL).")
+    m = ms[0]
+    new = f'"LVPL":"X={x:.3f} Y={y:.3f} Z={z:.3f}"'
+    return text[:m.start()] + new + text[m.end():]
+
+
+def send_to_encampment(text):
+    loc = get_lvpl(text)
+    if not loc:
+        raise SystemExit("Couldn't find this save's location field (LVPL).")
+    x, y, z = loc
+    return set_lvpl(text, x, y, z + ENCAMPMENT_LIFT_CM)
+
+
+# ------------------------------------------------- attribute points (all kinds)
+# Neither the character nor a creature stores "available attribute points". The
+# game works them out on load as (points earned from level) minus (points spent
+# on attributes), so the only ways to get more are to raise the level or to lower
+# attributes. Points earned per level above level 1:
+#   * creatures: 2  (confirmed against the game on a gecko)
+#   * the character: 3 (reported by players, and it matches your saves: level 20
+#     with attributes adding up to 57 = 3 x 19). Player level is capped at 100.
+# A single attribute can't be higher than the level.
+CREATURE_POINTS_PER_LEVEL = 2
+PLAYER_POINTS_PER_LEVEL = 3
+PLAYER_MAX_LEVEL = 100
+PLAYER_ATTRS = ["strength", "dexterity", "constitution", "endurance", "intelligence"]
+POINTS_ONLY_RAISE = ("Available points can only be raised here. To spend points, raise "
+                     "an attribute instead.")
+PLAYER_ATTR_TOO_HIGH = "Attribute can't be higher than the character's current level!"
+
+
+def player_info(text):
+    j = json.loads(text)
+    rec = j["Serialize"][str(j["Preserialize"]["PlayerProgression"]["Id"])]
+    have = rec.get("Attributes", {})
+    attrs = {n: have.get("CA_Player_" + n.capitalize(), 0) for n in PLAYER_ATTRS}
+    level = rec.get("Level")
+    used = sum(v for v in have.values() if isinstance(v, (int, float)))
+    budget = None if level is None else PLAYER_POINTS_PER_LEVEL * (level - 1)
+    return {"level": level, "xp": rec.get("XP"), "attrs": attrs, "used": used,
+            "budget": budget, "free": None if budget is None else budget - used}
+
+
+def plan_player_changes(text, changes, available=None):
+    """Check character edits against the attribute-point rules.
+
+    changes: {stat: typed value} for any of the Character tab's stats.
+    available: wanted number of unspent points (raises the level if needed).
+    Returns (final, notes, raised): final = what to write, notes = messages for the
+    user, raised = (old_level, new_level) if the level had to go up for points.
+    """
+    info = player_info(text)
+    if info["level"] is None:
+        raise SystemExit("Couldn't find the character's level in this save.")
+    per = PLAYER_POINTS_PER_LEVEL
+    final = dict(changes)
+    notes, raised = [], None
+    new_level = info["level"]
+    if "level" in changes:
+        new_level = _whole(changes["level"], "Level")
+        if new_level < 1:
+            raise SystemExit("Level must be at least 1.")
+        if new_level > PLAYER_MAX_LEVEL:
+            raise SystemExit(f"The character's level can't be above {PLAYER_MAX_LEVEL}.")
+    attrs = dict(info["attrs"])
+    for n in PLAYER_ATTRS:
+        if n in changes:
+            attrs[n] = _whole(changes[n], n.capitalize())
+    level_changed = new_level != info["level"]
+    if available is not None:
+        target = _whole(available, "Available points")
+        free_now = per * (new_level - 1) - sum(attrs.values())
+        if target < free_now:
+            raise SystemExit(POINTS_ONLY_RAISE)
+        if target > free_now:
+            more = -(-(target - free_now) // per)
+            old, new_level = new_level, new_level + more
+            if new_level > PLAYER_MAX_LEVEL:
+                top = per * (PLAYER_MAX_LEVEL - 1) - sum(attrs.values())
+                raise SystemExit(
+                    f"That would need level {new_level}, but the highest level is "
+                    f"{PLAYER_MAX_LEVEL} (at most {top} available points with your "
+                    "current attributes).")
+            raised, level_changed = (old, new_level), True
+            notes.append(f"Level raised from {old} to {new_level} to give {target} "
+                         f"available points ({per} per level), so you now have "
+                         f"{free_now + more * per}.")
+    for n in PLAYER_ATTRS:
+        # only block what makes it worse: raising an attribute above the level, or
+        # lowering the level below an attribute. Lowering an attribute is always fine.
+        worse = attrs[n] > info["attrs"][n] or new_level < info["level"]
+        if attrs[n] > new_level and worse:
+            raise SystemExit(PLAYER_ATTR_TOO_HIGH)
+    budget, total = per * (new_level - 1), sum(attrs.values())
+    was_over = max(0, info["used"] - info["budget"])
+    if max(0, total - budget) > was_over:
+        raise SystemExit(
+            f"Not enough attribute points! At level {new_level} the character has "
+            f"{budget} points to spend in total, but the attributes add up to {total}. "
+            "Lower an attribute or raise the level.")
+    if level_changed:
+        final["level"] = new_level
+    for n in PLAYER_ATTRS:
+        if attrs[n] != info["attrs"][n]:
+            final[n] = attrs[n]
+    return final, notes, raised
+
+
+# --------------------------------------------------------------- companions
+# Tamed creatures are saved in the character file in two places:
+#  * the active party: "StoredTamedCreatures" (a list plus, for each creature,
+#    a vitals record and a "progression" record), and
+#  * stables: "SerializedAnimalEntries", where each entry carries its own copy of
+#    those two records (and "Name", the creature's nickname, lives in the
+#    progression record).
+# The progression record holds level, XP, attributes, traits and "OR", which
+# appears to be the bond meter (0-100).
+#
+# Origin: a creature hatched from an incubated egg has "Bred": true (and "LQ": 1)
+# in its progression record; a creature tamed in the wild has neither.
+#
+# A creature is "down" when its AIS flag is 2 (that is what made the ant dead) or
+# its Health is 0. AIS 1 shows up on a creature that was put in a stable, so it is
+# NOT a down flag. Reviving restores Health, clears Resilience and AIS 2.
+#
+# Level rules (worked out from the game's own behavior):
+#  * Creatures saved with an "NLevel" key store the level MINUS ONE: the game shows
+#    NLevel + 1. (Writing NLevel = 100 showed as level 101 in-game.) We show and
+#    accept the in-game level and convert.
+#  * Attribute points are 2 per level above level 1 (for NLevel creatures that is
+#    2 x the stored NLevel; confirmed against the game). The game works out
+#    "available points" on load as that budget minus the points spent on
+#    attributes, so spending more than the budget shows negative points. We
+#    refuse edits that would overspend.
+#  * Creatures saved with a plain "Level" key (e.g. the ant) are assumed to follow
+#    the same rule with the shown level equal to the stored Level. That is NOT yet
+#    confirmed against the game, so their points are flagged "estimated". The
+#    estimate errs on the strict side (never allows more than the game would).
+ANIMAL_ATTRS = [("Health", "CA_Animal_Health"), ("Stamina", "CA_Animal_Stamina"),
+                ("Damage", "CA_Animal_Damage"), ("Speed", "CA_Animal_Speed")]
+REVIVE_HEALTH = 9999        # the game should cap this at the creature's max
+MAX_RESILIENCE = 100
+MAX_BOND = 100
+MAX_PARTY = 4               # active followers (community-reported; see notes)
+START_BOND = 50             # bond given to a newly added companion
+AIS_DOWN = 2
+ATTR_TOO_HIGH = "Attribute can't be higher than the creature's current level!"
+
+# Creature types whose exact class path has been seen in real saves. Anything else
+# is learned from the saves you open (see species_in_save).
+KNOWN_SPECIES = {
+    "/Game/Pawns/Animals/Gecko/BP_Gecko.BP_Gecko_C":
+        {"level_key": "NLevel", "subobject": False},
+    "/Game/Pawns/Animals/Ants/AntWarrior_Black/BP_AntWarrior_Black.BP_AntWarrior_Black_C":
+        {"level_key": "Level", "subobject": False},
+    "/Game/Pawns/Animals/Ladybug/BP_Ladybug.BP_Ladybug_C":
+        {"level_key": "NLevel", "subobject": True},
+    # Names below were reported by the running game (SmallandNameDumper). How each is
+    # stored in a save is ASSUMED until a save containing one is opened, which
+    # replaces the assumption automatically.
+    "/Game/Pawns/Animals/Lubber/BP_Lubber.BP_Lubber_C":
+        {"level_key": "NLevel", "subobject": False},
+    "/Game/Pawns/Animals/Grasshopper/BP_Grasshopper.BP_Grasshopper_C":
+        {"level_key": "NLevel", "subobject": False, "assumed": True},
+    "/Game/Pawns/Animals/GrasshopperNocturnal/BP_GrasshopperNocturnal.BP_GrasshopperNocturnal_C":
+        {"level_key": "NLevel", "subobject": False, "assumed": True},
+    "/Game/Pawns/Animals/LadybugNocturnal/BP_LadybugNocturnal.BP_LadybugNocturnal_C":
+        {"level_key": "NLevel", "subobject": True, "assumed": True},
+    "/Game/Pawns/Animals/Moth/BP_Moth.BP_Moth_C":
+        {"level_key": "NLevel", "subobject": False, "assumed": True},
+    "/Game/Pawns/Animals/Sawyer/BP_Sawyer.BP_Sawyer_C":
+        {"level_key": "NLevel", "subobject": False, "assumed": True},
+    "/Game/Pawns/Animals/Ants/AntWarrior_Red/BP_AntWarrior_Red.BP_AntWarrior_Red_C":
+        {"level_key": "Level", "subobject": False, "assumed": True},
+    "/Game/Pawns/Animals/Ants/AntWarrior_Ghost/BP_Ant_Ghost.BP_Ant_Ghost_C":
+        {"level_key": "Level", "subobject": False, "assumed": True},
+}
+
+
+# Every creature class the running game has reported (SmallandNameDumper), including
+# ones you can't normally tame. The names are real; HOW each is stored in a save is
+# assumed until a save containing one is opened, which replaces the assumption.
+GAME_CREATURES = {
+    "/Game/Pawns/Animals/AlbinoScorpion/Companion_Wyrdweaver/BP_Albino_Scorpion_Comp_Wyrdweaver.BP_Albino_Scorpion_Comp_Wyrdweaver_C":
+        {"level_key": "NLevel", "subobject": False, "assumed": True},
+    "/Game/Pawns/Animals/Bee/BP_Bee.BP_Bee_C":
+        {"level_key": "NLevel", "subobject": False, "assumed": True},
+    "/Game/Pawns/Animals/Bee_Drone/BP_BeeDrone.BP_BeeDrone_C":
+        {"level_key": "NLevel", "subobject": False, "assumed": True},
+    "/Game/Pawns/Animals/BlueTit_Domesticated/BP_BlueTit_Domesticated.BP_BlueTit_Domesticated_C":
+        {"level_key": "NLevel", "subobject": False, "assumed": True},
+    "/Game/Pawns/Animals/Butterfly/BP_Butterfly.BP_Butterfly_C":
+        {"level_key": "NLevel", "subobject": False, "assumed": True},
+    "/Game/Pawns/Animals/Dragonfly/BP_Damselfly.BP_Damselfly_C":
+        {"level_key": "NLevel", "subobject": False, "assumed": True},
+    "/Game/Pawns/Animals/Dragonfly1/BP_Dragonfly1.BP_Dragonfly1_C":
+        {"level_key": "NLevel", "subobject": False, "assumed": True},
+    "/Game/Pawns/Animals/GreenBeetle/BP_GreenBeetle.BP_GreenBeetle_C":
+        {"level_key": "NLevel", "subobject": False, "assumed": True},
+    "/Game/Pawns/Animals/SmallCockroach/BP_Waterbug.BP_Waterbug_C":
+        {"level_key": "NLevel", "subobject": False, "assumed": True},
+    "/Game/Pawns/Animals/SpiderMom/BP_SpiderMom.BP_SpiderMom_C":
+        {"level_key": "NLevel", "subobject": False, "assumed": True},
+    "/Game/Pawns/Animals/Spiderling/BP_Spiderling.BP_Spiderling_C":
+        {"level_key": "NLevel", "subobject": False, "assumed": True},
+    "/Game/Pawns/Animals/Wasp/BP_Wasp.BP_Wasp_C":
+        {"level_key": "NLevel", "subobject": False, "assumed": True},
+    "/Game/Pawns/Humanoids/WyrdWeaver/BP_WyrdWeaver.BP_WyrdWeaver_C":
+        {"level_key": "NLevel", "subobject": False, "assumed": True},
+}
+
+
+# Creatures the game clearly has (their abilities, eggs or nests appear in the names
+# file) but whose own class was never loaded, so its exact name has not been seen.
+# Each name below is GUESSED from the game's folder naming, e.g.
+# /Game/Pawns/Animals/Scorpion/BP_Scorpion.BP_Scorpion_C. Some guesses will be wrong
+# (the game's naming is not always regular), and the game may then ignore the
+# creature or refuse the save. They are listed because you asked for every creature.
+# To replace a guess with the real name, press F6 near that creature and import the file.
+_GUESSED = (
+    ("AlbinoScorpion", "AlbinoScorpion"), ("BlackHornet", "BlackHornet"),
+    ("Bird", "Bird"), ("BlueTit", "BlueTit"), ("Eagle", "Eagle"),
+    ("Firefly", "Firefly"), ("Lizard", "Lizard"), ("RhinoBeetle", "RhinoBeetle"),
+    ("Scorpion", "Scorpion"), ("Spider", "Spider"), ("Ghost/Ghost", "Ghost"),
+    ("Ghost/Ghost", "Ghost_Greater"), ("Mantis", "Mantis"), ("Snake", "Snake"),
+    ("Mouse", "Mouse"), ("Tarantula", "Tarantula"), ("StagBeetle", "StagBeetle"),
+    ("Stinkbug", "Stinkbug"), ("Mosquito", "Mosquito"), ("Fly", "Fly"),
+    ("WolfSpider", "WolfSpider"), ("BlackWidow", "BlackWidow"),
+    ("JumpingSpider", "JumpingSpider"), ("HornedBeetle", "HornedBeetle"),
+    ("Toad", "Toad"), ("Cockroach", "Cockroach"), ("ColonySpider", "ColonySpider"),
+    ("TarantulaHawkWasp", "TarantulaHawkWasp"),
+)
+GUESSED_CREATURES = {
+    f"/Game/Pawns/Animals/{folder}/BP_{name}.BP_{name}_C":
+        {"level_key": "NLevel", "subobject": False, "assumed": True, "guessed": True}
+    for folder, name in _GUESSED}
+
+
+def _skip_string(s, i):
+    i += 1
+    while s[i] != '"':
+        i += 2 if s[i] == "\\" else 1
+    return i + 1
+
+
+def _skip_value(s, i):
+    c = s[i]
+    if c == '"':
+        return _skip_string(s, i)
+    if c in "{[":
+        depth = 0
+        while True:
+            ch = s[i]
+            if ch == '"':
+                i = _skip_string(s, i)
+                continue
+            if ch in "{[":
+                depth += 1
+            elif ch in "}]":
+                depth -= 1
+                if depth == 0:
+                    return i + 1
+            i += 1
+    j = i
+    while s[j] not in ",}]":
+        j += 1
+    return j
+
+
+def _members(s):
+    """Top-level members of a JSON object text: (key, key_start, val_start, val_end)."""
+    out, i = [], 1
+    while s[i] != "}":
+        ks = i
+        i = _skip_string(s, i)
+        key = json.loads(s[ks:i])
+        i += 1                                  # the colon
+        vs = i
+        i = _skip_value(s, i)
+        out.append((key, ks, vs, i))
+        if s[i] == ",":
+            i += 1
+    return out
+
+
+def _abs_members(text, a, b):
+    """Members of the JSON object text[a:b] as {key: (abs_start, abs_end)}."""
+    return {k: (a + vs, a + ve) for k, _ks, vs, ve in _members(text[a:b])}
+
+
+def _array_elems(s):
+    """(start, end) of each element of a JSON array text."""
+    out, i = [], 1
+    while s[i] != "]":
+        a = i
+        i = _skip_value(s, i)
+        out.append((a, i))
+        if s[i] == ",":
+            i += 1
+    return out
+
+
+def _obj_get(s, key):
+    for k, ks, vs, ve in _members(s):
+        if k == key:
+            return s[vs:ve]
+    return None
+
+
+def _obj_set(s, key, valtext):
+    ms = _members(s)
+    for k, ks, vs, ve in ms:
+        if k == key:
+            return s[:vs] + valtext + s[ve:]
+    return s[:-1] + ("," if ms else "") + json.dumps(key) + ":" + valtext + "}"
+
+
+def _obj_del(s, key):
+    ms = _members(s)
+    for n, (k, ks, vs, ve) in enumerate(ms):
+        if k != key:
+            continue
+        if n > 0:
+            return s[:ms[n - 1][3]] + s[ve:]
+        if len(ms) > 1:
+            return s[:ks] + s[ms[1][1]:]
+        return s[:ks] + s[ve:]
+    return s
+
+
+def _numtxt(v):
+    f = float(v)
+    return str(int(f)) if f == int(f) else repr(f)
+
+
+def _split_words(name):
+    return re.sub(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", " ", name)
+
+
+def pretty_creature(cls):
+    base = cls.rsplit(".", 1)[-1]
+    base = re.sub(r"^BP_|_C$", "", base)
+    parts = [_split_words(p) for p in base.split("_")]
+    return parts[0] + (" (" + " ".join(parts[1:]) + ")" if len(parts) > 1 else "")
+
+
+def pretty_trait(path):
+    base = path.rsplit(".", 1)[-1]
+    return _split_words(re.sub(r"^CT_", "", base))
+
+
+def _tamed_span(text):
+    marker = '"StoredTamedCreatures":'
+    if text.count(marker) != 1:
+        raise SystemExit("Couldn't find the companion data in this save.")
+    vs = text.index(marker) + len(marker)
+    return vs, _skip_value(text, vs)
+
+
+def _stable_span(text):
+    marker = '"SerializedAnimalEntries":'
+    if text.count(marker) != 1:
+        return None
+    vs = text.index(marker) + len(marker)
+    return vs, _skip_value(text, vs)
+
+
+def _scan(text):
+    """Find every companion (party and stables) and where its records sit."""
+    found = []
+    if text.count('"StoredTamedCreatures":') == 1:
+        vs, ve = _tamed_span(text)
+        m = _abs_members(text, vs, ve)
+        if "PreSerializeCreatures" in m:
+            a, b = m["PreSerializeCreatures"]
+            for c in json.loads(text[a:b]):
+                cid = str(c["Id"])
+                pid = str(c.get("CharProgression", {}).get("Id"))
+                if cid in m and pid in m:
+                    found.append({"where": "party", "cls": c["Class"], "cid": cid,
+                                  "pid": pid, "cspan": m[cid], "pspan": m[pid],
+                                  "has_sub": "Subobject0" in c})
+    sp = _stable_span(text)
+    if sp:
+        vs, ve = sp
+        for ea, eb in _array_elems(text[vs:ve]):
+            em = _abs_members(text, vs + ea, vs + eb)
+            if "SerializedAnimal" not in em:
+                continue
+            sa = _abs_members(text, *em["SerializedAnimal"])
+            ce = json.loads(text[sa["CreatureEntry"][0]:sa["CreatureEntry"][1]])
+            pre = ce["PreSerialize"]
+            cid = str(pre["Id"])
+            pid = str(pre["CharProgression"]["Id"])
+            ser = _abs_members(text, *sa["Serialize"])
+            found.append({"where": "stable", "cls": ce["SpawnInfo"]["Class"],
+                          "cid": cid, "pid": pid, "cspan": ser[cid], "pspan": ser[pid],
+                          "has_sub": "Subobject0" in pre})
+    return found
+
+
+def list_companions(text):
+    out = []
+    for f in _scan(text):
+        cr = json.loads(text[f["cspan"][0]:f["cspan"][1]])
+        pr = json.loads(text[f["pspan"][0]:f["pspan"][1]])
+        lk = "NLevel" if "NLevel" in pr else "Level"
+        have = pr.get("Attributes", {})
+        health = cr.get("Health")
+        raw = pr.get(lk)
+        off = 1 if lk == "NLevel" else 0
+        attrs = {n: have.get(k, 0) for n, k in ANIMAL_ATTRS}
+        shown = None if raw is None else raw + off
+        budget = None if shown is None else CREATURE_POINTS_PER_LEVEL * (shown - 1)
+        # count every attribute the creature has, not just the four we edit
+        used = sum(v for v in have.values() if isinstance(v, (int, float)))
+        species = pretty_creature(f["cls"])
+        nick = pr.get("Name") or ""
+        label = f"{nick} ({species})" if nick else species
+        if f["where"] == "stable":
+            label += " (stable)"
+        out.append({
+            "id": f["cid"], "pid": f["pid"], "cls": f["cls"], "name": species,
+            "nickname": nick, "label": label, "location": f["where"],
+            "level": shown, "level_key": lk, "level_offset": off, "xp": pr.get("XP"),
+            "points_budget": budget, "points_used": used,
+            "points_free": None if budget is None else budget - used,
+            "points_estimated": lk != "NLevel",
+            "attrs": attrs,
+            "health": health, "energy": cr.get("Energy"),
+            "resilience": cr.get("Resilience", 0), "bond": pr.get("OR"),
+            "ais": cr.get("AIS"),
+            "traits": [pretty_trait(t) for t in pr.get("Traits", [])],
+            "trait_paths": list(pr.get("Traits", [])),
+            "colors": creature_colors(pr),
+            "bred": bool(pr.get("Bred")),
+            "origin": "Bred" if pr.get("Bred") else "Wild",
+            "down": cr.get("AIS") == AIS_DOWN or (health is not None and health <= 0),
+        })
+    return out
+
+
+def _whole(v, name):
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        raise SystemExit(f"{name} must be a number.")
+    if f != int(f):
+        raise SystemExit(f"{name} must be a whole number.")
+    if f < 0:
+        raise SystemExit(f"{name} can't be negative.")
+    return int(f)
+
+
+def _number(v, name):
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        raise SystemExit(f"{name} must be a number.")
+    if f < 0:
+        raise SystemExit(f"{name} can't be negative.")
+    return f
+
+
+def _edit_records(text, comp, fix_creature=None, fix_progress=None):
+    """Apply functions to a creature's two records, editing only those spans."""
+    f = next((x for x in _scan(text) if x["cid"] == comp["id"]), None)
+    if not f:
+        raise SystemExit("That companion wasn't found.")
+    jobs = []
+    if fix_creature:
+        jobs.append((f["cspan"], fix_creature))
+    if fix_progress:
+        jobs.append((f["pspan"], fix_progress))
+    for (a, b), fn in sorted(jobs, key=lambda j: -j[0][0]):
+        text = text[:a] + fn(text[a:b]) + text[b:]
+    return text
+
+
+def _find(text, cid):
+    comp = next((c for c in list_companions(text) if c["id"] == str(cid)), None)
+    if not comp:
+        raise SystemExit("That companion wasn't found.")
+    return comp
+
+
+def edit_companion(text, cid, level=None, attrs=None, resilience=None, bond=None,
+                   health=None, available=None):
+    """Change a companion. Returns (new_text, notes). Raises SystemExit on bad input.
+
+    available: wanted number of unspent attribute points. Points come from level (2
+    per level above 1), so asking for more raises the level as far as needed.
+    """
+    comp = _find(text, cid)
+    notes = []
+    new_level = comp["level"]                 # the level as shown in-game
+    if level is not None:
+        new_level = _whole(level, "Level")
+        if new_level < 1:
+            raise SystemExit("Level must be at least 1.")
+    new_attrs = dict(comp["attrs"])
+    for n, v in (attrs or {}).items():
+        new_attrs[n] = _whole(v, n + " attribute")
+    others = comp["points_used"] - sum(comp["attrs"].values())   # attributes we don't edit
+    level_changed = level is not None and new_level != comp["level"]
+    if available is not None:
+        target = _whole(available, "Available points")
+        if new_level is None:
+            raise SystemExit("This creature's level wasn't found, so its points can't "
+                             "be changed.")
+        free_now = CREATURE_POINTS_PER_LEVEL * (new_level - 1) - (
+            sum(new_attrs.values()) + others)
+        if target < free_now:
+            raise SystemExit(POINTS_ONLY_RAISE)
+        if target > free_now:
+            more = -(-(target - free_now) // CREATURE_POINTS_PER_LEVEL)
+            old = new_level
+            new_level += more
+            level_changed = new_level != comp["level"]
+            got = free_now + more * CREATURE_POINTS_PER_LEVEL
+            notes.append(f"Level raised from {old} to {new_level} to give {target} "
+                         f"available points ({CREATURE_POINTS_PER_LEVEL} per level), so "
+                         f"it now has {got}.")
+    stored_level = None if new_level is None else new_level - comp["level_offset"]
+    attrs_changed = new_attrs != comp["attrs"]
+    if new_level is not None:
+        for n, v in new_attrs.items():
+            # only block what makes it worse: raising an attribute above the level, or
+            # lowering the level below an attribute. Lowering an attribute is fine.
+            worse = v > comp["attrs"][n] or new_level < comp["level"]
+            if v > new_level and worse:
+                raise SystemExit(ATTR_TOO_HIGH)
+    if comp["points_budget"] is not None and (level_changed or attrs_changed):
+        budget = CREATURE_POINTS_PER_LEVEL * (new_level - 1)
+        total = sum(new_attrs.values()) + others
+        was_over = max(0, comp["points_used"] - comp["points_budget"])
+        now_over = max(0, total - budget)
+        # Block edits that overspend, but never block one that reduces an
+        # overspend that is already there (so a bad creature can be fixed
+        # one step at a time).
+        if now_over > was_over:
+            raise SystemExit(
+                f"Not enough attribute points! At level {new_level} this creature has "
+                f"{budget} points to spend in total, but the attributes add up to "
+                f"{total}. Lower an attribute or raise the level.")
+    new_res = new_bond = new_health = None
+    if resilience is not None:
+        new_res = _number(resilience, "Resilience")
+        if new_res > MAX_RESILIENCE:
+            new_res = MAX_RESILIENCE
+            notes.append(f"Resilience can't be above {MAX_RESILIENCE}, so it was set to {MAX_RESILIENCE}.")
+    if bond is not None:
+        new_bond = _number(bond, "Bond")
+        if new_bond > MAX_BOND:
+            new_bond = MAX_BOND
+            notes.append(f"Bond can't be above {MAX_BOND}, so it was set to {MAX_BOND}.")
+    if health is not None:
+        new_health = _number(health, "Health")
+
+    def fix_progress(obj):
+        if level_changed:
+            obj = _obj_set(obj, comp["level_key"], str(stored_level))
+        if attrs and new_attrs != comp["attrs"]:
+            cur = _obj_get(obj, "Attributes")
+            d = json.loads(cur) if cur else {}
+            for (n, key) in ANIMAL_ATTRS:
+                if new_attrs[n]:
+                    d[key] = new_attrs[n]
+                else:
+                    d.pop(key, None)
+            obj = _obj_set(obj, "Attributes", json.dumps(d, separators=(",", ":")))
+        if new_bond is not None:
+            obj = _obj_set(obj, "OR", _numtxt(new_bond))
+        return obj
+
+    def fix_creature(obj):
+        if new_res is not None:
+            if new_res == 0:
+                obj = _obj_del(obj, "Resilience")
+            else:
+                obj = _obj_set(obj, "Resilience", _numtxt(new_res))
+        if new_health is not None:
+            obj = _obj_set(obj, "Health", _numtxt(new_health))
+        return obj
+
+    return _edit_records(text, comp, fix_creature, fix_progress), notes
+
+
+def revive_companion(text, cid):
+    """Restore Health, clear Resilience and the AIS 'down' flag (AIS 2 only)."""
+    comp = _find(text, cid)
+
+    def fix(obj):
+        obj = _obj_set(obj, "Health", str(REVIVE_HEALTH))
+        obj = _obj_del(obj, "Resilience")
+        ais = _obj_get(obj, "AIS")
+        if ais is not None and float(ais) == AIS_DOWN:
+            obj = _obj_del(obj, "AIS")
+        return obj
+
+    return _edit_records(text, comp, fix_creature=fix)
+
+
+# ---------------------------------------------------------------- traits
+# A creature's traits are a list of paths in its progression record, up to three, e.g.
+# "/Game/Pawns/Common/CharacterTraits/Sturdy/CT_Sturdy.CT_Sturdy".
+MAX_TRAITS = 3
+TRAIT_DIR = "/Game/Pawns/Common/CharacterTraits"
+TRAIT_PATH_RE = re.compile(r"^/Game/(?:[A-Za-z0-9_]+/)+CT_([A-Za-z0-9_]+)\.CT_\1$")
+TRAIT_IN_TEXT_RE = re.compile(r'"(/Game/(?:[A-Za-z0-9_]+/)+CT_([A-Za-z0-9_]+)\.CT_\2)"')
+# Traits seen on creatures in real saves: these paths are exactly right.
+SEEN_TRAITS = ("Bolstered", "ImprovedJump", "LikeASoftPlushie", "Metabolism",
+               "ShareTheLove", "Sturdy", "Territorial", "ThickChitin")
+# Traits the names file shows (each has its own CharacterTraits folder with a GE_CT_
+# effect) but that no save of yours has held yet. Their path is built the same way as
+# the seen ones (folder name = trait name), so it is very likely right, but untested.
+INFERRED_TRAITS = ("Bioluminescence", "DefensiveTactician", "EnhancedMetabolism",
+                   "Excavator", "FastLearner", "HealingAura", "HiddenPouch",
+                   "IncreasedInventory", "LoyalToTheEnd", "Mycologist", "Pollinator",
+                   "Scrapbug", "StinkExplosion", "SweetTooth", "TooCuteToDie")
+
+
+def trait_path(folder):
+    return f"{TRAIT_DIR}/{folder}/CT_{folder}.CT_{folder}"
+
+
+def valid_trait_path(path):
+    return bool(TRAIT_PATH_RE.match(path or ""))
+
+
+def traits_in_save(text):
+    """Trait paths mentioned anywhere in a save."""
+    return {m.group(1) for m in TRAIT_IN_TEXT_RE.finditer(text)}
+
+
+def trait_choices(extra=None):
+    """[(label, path, verified)] for every trait we know, sorted by name."""
+    seen = {trait_path(f) for f in SEEN_TRAITS} | set(extra or [])   # extra: from your saves
+    paths = seen | {trait_path(f) for f in INFERRED_TRAITS}
+    out = []
+    for p in paths:
+        ok = p in seen
+        out.append((pretty_trait(p) + ("" if ok else "  (untested)"), p, ok))
+    return sorted(out, key=lambda x: x[0].lower())
+
+
+def resolve_trait(name, extra=None):
+    """A trait path from a full path, or a name like 'sturdy' / 'Thick Chitin'."""
+    name = (name or "").strip()
+    if name.startswith("/Game/"):
+        return name
+    key = re.sub(r"[^a-z0-9]", "", name.lower())
+    rows = trait_choices(extra)
+    exact = [r for r in rows if re.sub(r"[^a-z0-9]", "", pretty_trait(r[1]).lower()) == key]
+    hits = exact or [r for r in rows
+                     if key and key in re.sub(r"[^a-z0-9]", "", pretty_trait(r[1]).lower())]
+    if len(hits) != 1:
+        raise SystemExit("Trait name matched %d traits. Choices: %s" %
+                         (len(hits), ", ".join(pretty_trait(r[1]) for r in rows)))
+    return hits[0][1]
+
+
+def _write_traits(text, cid, paths):
+    comp = _find(text, cid)
+    val = json.dumps(list(paths), separators=(",", ":"))
+    out = _edit_records(text, comp, fix_progress=lambda obj: _obj_set(obj, "Traits", val))
+    json.loads(out)
+    return out
+
+
+def add_trait(text, cid, path):
+    """Give a companion one more trait (at most three, no repeats)."""
+    path = (path or "").strip()
+    if not valid_trait_path(path):
+        raise SystemExit("That doesn't look like a trait's internal name. It should look "
+                         "like " + trait_path("Sturdy"))
+    have = list(_find(text, cid)["trait_paths"])
+    if len(have) >= MAX_TRAITS:
+        raise SystemExit(f"This creature already has {MAX_TRAITS} traits, the most it can "
+                         "have. Remove one first.")
+    if path in have:
+        raise SystemExit(f"This creature already has {pretty_trait(path)}.")
+    return _write_traits(text, cid, have + [path])
+
+
+def remove_trait(text, cid, path):
+    """Take one trait off a companion."""
+    have = list(_find(text, cid)["trait_paths"])
+    if path not in have:
+        raise SystemExit("This creature doesn't have that trait.")
+    have.remove(path)
+    return _write_traits(text, cid, have)
+
+
+# ------------------------------------------------------ duplicate a companion
+def duplicate_companion(text, cid, destination=None):
+    """Make an exact copy of a companion: same species, level, attributes, traits,
+    colors, bond, nickname and health, with new ids of its own.
+
+    destination: "party", "stable", or None for the same place as the original (a full
+    party sends the copy to a stable instead). A creature that carries an inventory
+    (the ladybug) is copied with an empty one, since copying its items would mean
+    copying the items too. Returns (new_text, new_id, where, notes).
+    """
+    cid = str(cid)
+    src = next((f for f in _scan(text) if f["cid"] == cid), None)
+    if not src:
+        raise SystemExit("That companion wasn't found.")
+    cr = json.loads(text[src["cspan"][0]:src["cspan"][1]])
+    pr = json.loads(text[src["pspan"][0]:src["pspan"][1]])
+    cls, carries = src["cls"], src["has_sub"]
+    found = _scan(text)
+    party_n = sum(1 for f in found if f["where"] == "party")
+    notes = []
+    want = destination or src["where"]
+    where = want
+    if want == "party" and party_n >= MAX_PARTY:
+        if destination:
+            raise SystemExit(f"You already have {MAX_PARTY} active companions, the most "
+                             "that can follow you.")
+        where = "stable"
+        notes.append(f"Your party is full ({MAX_PARTY}/{MAX_PARTY}), so the copy went to "
+                     "a stable.")
+    if where == "stable" and carries and src["where"] == "party":
+        raise SystemExit("This creature carries an inventory, and I haven't seen how a "
+                         "stabled one is saved, so its copy can't go in a stable. Free up "
+                         "a party slot first.")
+    new_cid, new_pid, new_sid = _next_ids(text, 3)
+    dump = lambda o: json.dumps(o, separators=(",", ":"), ensure_ascii=False)
+
+    if where == "party":
+        if text.count('"StoredTamedCreatures":') != 1:
+            raise SystemExit("This save has no companion section yet. Tame a creature "
+                             "in-game first, then try again.")
+        vs, ve = _tamed_span(text)
+        a, b = _abs_members(text, vs, ve)["PreSerializeCreatures"]
+        if src["where"] == "party":                         # copy the original's entry
+            entry = json.loads(next(
+                text[x + a:y + a] for x, y in _array_elems(text[a:b])
+                if str(json.loads(text[x + a:y + a])["Id"]) == cid))
+            entry["Id"] = new_cid
+            entry["CharProgression"]["Id"] = new_pid
+            if "Subobject0" in entry:
+                entry["Subobject0"] = {"Id": new_sid, "InventoryItems": []}
+        else:                                               # a stabled one coming to the party
+            entry = {"Class": cls, "Id": new_cid}
+            if carries:
+                entry["Subobject0"] = {"Id": new_sid, "InventoryItems": []}
+            entry["CharProgression"] = {"Id": new_pid}
+        crec = {k: v for k, v in cr.items() if not (k == "AIS" and v == 1)}
+        recs = {str(new_cid): crec, str(new_pid): pr}
+        if "Subobject0" in entry:
+            recs[str(new_sid)] = {"InventoryItems": []}
+        text = text[:ve - 1] + "," + dump(recs)[1:-1] + text[ve - 1:]    # records first
+        sep = "" if text[a:b] == "[]" else ","
+        text = text[:b - 1] + sep + dump(entry) + text[b - 1:]
+        if src["where"] == "stable":
+            notes.append("Copied from a stable into your party.")
+    else:
+        sp = _stable_span(text)
+        if not sp:
+            raise SystemExit("This save has no stable section. Claim a tree and build a "
+                             "stable in-game first.")
+        vs, ve = sp
+        if src["where"] == "stable":                        # copy the whole stable entry
+            for ea, eb in _array_elems(text[vs:ve]):
+                el = json.loads(text[vs + ea:vs + eb])
+                if str(el["SerializedAnimal"]["CreatureEntry"]["PreSerialize"]["Id"]) == cid:
+                    break
+            sa = el["SerializedAnimal"]
+            ce, pre, ser = sa["CreatureEntry"], sa["CreatureEntry"]["PreSerialize"], sa["Serialize"]
+            ids = {cid: new_cid, src["pid"]: new_pid}
+            if "Subobject0" in pre:
+                old_sid = str(pre["Subobject0"]["Id"])
+                ids[old_sid] = new_sid
+                pre["Subobject0"] = {"Id": new_sid, "InventoryItems": []}
+                ser[old_sid] = {"InventoryItems": []}
+            ce["SpawnInfo"]["Id"] = new_cid
+            pre["Id"] = new_cid
+            pre["CharProgression"]["Id"] = new_pid
+            sa["Serialize"] = {str(ids.get(k, k)): v for k, v in ser.items()}
+        else:                                               # a party one going to a stable
+            zero = {"X": 0, "Y": 0, "Z": 0}
+            crec = dict(cr)
+            crec["AIS"] = 1
+            el = {"SerializedAnimal": {"Version": 2, "CreatureEntry": {
+                "SpawnInfo": {"Class": cls, "Transform": {
+                    "Loc": zero, "Rot": zero, "Scale": {"X": 1, "Y": 1, "Z": 1}},
+                    "Id": new_cid},
+                "PreSerialize": {"Id": new_cid, "CharProgression": {"Id": new_pid}}},
+                "Serialize": {str(new_cid): crec, str(new_pid): pr}}}
+            notes.append("Copied from your party into a stable.")
+        sep = "" if text[vs:ve] == "[]" else ","
+        text = text[:ve - 1] + sep + dump(el) + text[ve - 1:]
+    json.loads(text)                                        # never hand back broken JSON
+    if carries:
+        notes.append("Its inventory was not copied (the copy carries nothing).")
+    return text, str(new_cid), where, notes
+
+
+# --------------------------------------------------------- delete a companion
+def delete_companion(text, cid):
+    """Remove a companion completely, as if it had never existed.
+
+    A party companion is a line in the party list plus its records (creature,
+    progression and, for creatures that carry an inventory, that inventory). A
+    stabled companion is one entry holding all of its records. Both are cut out
+    whole. No other part of the save refers to a companion's ids (checked on real
+    saves), so nothing is left behind. Returns the new text.
+    """
+    cid = str(cid)
+    comp = next((f for f in _scan(text) if f["cid"] == cid), None)
+    if not comp:
+        raise SystemExit("That companion wasn't found.")
+
+    if comp["where"] == "stable":
+        vs, ve = _stable_span(text)
+        cut = _element_removal(
+            text, vs, ve, lambda e: str(e["SerializedAnimal"]["CreatureEntry"]
+                                        ["PreSerialize"]["Id"]) == cid)
+        if not cut:
+            raise SystemExit("Couldn't find that stabled companion's entry.")
+        text = text[:cut[0]] + text[cut[1]:]
+    else:
+        vs, ve = _tamed_span(text)
+        a, b = _abs_members(text, vs, ve)["PreSerializeCreatures"]
+        entry = next(e for e in json.loads(text[a:b]) if str(e["Id"]) == cid)
+        ids = [cid, comp["pid"]]
+        if "Subobject0" in entry:
+            ids.append(str(entry["Subobject0"]["Id"]))
+        for key in ids:                          # its records first...
+            vs, ve = _tamed_span(text)
+            cut = _member_removal(text, vs, ve, key)
+            if cut:
+                text = text[:cut[0]] + text[cut[1]:]
+        vs, ve = _tamed_span(text)               # ...then its line in the party list
+        a, b = _abs_members(text, vs, ve)["PreSerializeCreatures"]
+        cut = _element_removal(text, a, b, lambda e: str(e["Id"]) == cid)
+        if not cut:
+            raise SystemExit("Couldn't find that companion in the party list.")
+        text = text[:cut[0]] + text[cut[1]:]
+    json.loads(text)                             # never hand back broken JSON
+    return text
+
+
+# ------------------------------------------------------------ add a companion
+def species_in_save(text):
+    """Creature types present in a save: {class path: how that type is stored}."""
+    out = {}
+    for f in _scan(text):
+        pr = json.loads(text[f["pspan"][0]:f["pspan"][1]])
+        out.setdefault(f["cls"], {
+            "level_key": "NLevel" if "NLevel" in pr else "Level",
+            "subobject": f["has_sub"] and f["where"] == "party"})
+    return out
+
+
+def _player_owner(text):
+    i = text.find('"PlayerCharacter"')
+    for start in ([i] if i >= 0 else []) + [0]:
+        m = re.compile(r'"OwningPlayer":(\{[^{}]*\})').search(text, start)
+        if m:
+            return json.loads(m.group(1))
+    return None
+
+
+def _next_ids(text, n):
+    nums = [int(x) for x in re.findall(r'"Id":(\d+)', text)]
+    nums += [int(x) for x in re.findall(r'"(\d{4,})":[{\[]', text)]
+    start = max(nums, default=100000) + 1
+    return [start + i for i in range(n)]
+
+
+CLASS_PATH_RE = re.compile(r"^/Game/Pawns/(?:[A-Za-z0-9_]+/)+BP_([A-Za-z0-9_]+)\.BP_\1_C$")
+CUSTOM_INFO = {"level_key": "NLevel", "subobject": False}
+
+
+def valid_class_path(cls):
+    """True if cls looks like a creature's internal name, e.g.
+    /Game/Pawns/Animals/Gecko/BP_Gecko.BP_Gecko_C"""
+    return bool(CLASS_PATH_RE.match(cls or ""))
+
+
+GECKO_CLASS = "/Game/Pawns/Animals/Gecko/BP_Gecko.BP_Gecko_C"
+# A creature's coloring is stored in its progression record as three ARGB colors, one
+# for each of the three color areas on its body (MC_R, MC_G, MC_B). A normal gecko has
+# none of these fields. The rust gecko has them, copied here exactly from a rust gecko
+# tamed in the game. It is the same BP_Gecko class: there is no separate rust creature.
+COLOR_KEYS = ("MC_R", "MC_G", "MC_B")
+CREATURE_COLORS = {
+    "rust": {"label": "Rust gecko", "only": GECKO_CLASS,
+             "MC_R": 4291645737, "MC_G": 4294935910, "MC_B": 4294944913},
+}
+
+
+def argb_to_hex(v):
+    """A stored color (ARGB number) as #RRGGBB."""
+    return "#%06X" % (int(v) & 0xFFFFFF)
+
+
+def hex_to_argb(text):
+    """#RRGGBB (or RRGGBB) as a stored color: fully opaque, like the game's own."""
+    t = (text or "").strip().lstrip("#")
+    if not re.fullmatch(r"[0-9A-Fa-f]{6}", t):
+        raise SystemExit("A color must be six hex digits, like #CD5129.")
+    return 0xFF000000 | int(t, 16)
+
+
+def colors_from_hex(hexes):
+    """Three #RRGGBB strings -> {"MC_R": n, "MC_G": n, "MC_B": n}."""
+    if len(hexes) != 3:
+        raise SystemExit("Give three colors.")
+    return {k: hex_to_argb(h) for k, h in zip(COLOR_KEYS, hexes)}
+
+
+def _clean_colors(c):
+    try:
+        out = {k: int(c[k]) for k in COLOR_KEYS}
+    except (KeyError, TypeError, ValueError):
+        raise SystemExit("A color set needs MC_R, MC_G and MC_B numbers.")
+    if any(not 0 <= v <= 0xFFFFFFFF for v in out.values()):
+        raise SystemExit("A color value is out of range.")
+    return out
+
+
+def creature_colors(progression):
+    """The three stored colors of a creature's progression record, or None."""
+    if all(k in progression for k in COLOR_KEYS):
+        return {k: progression[k] for k in COLOR_KEYS}
+    return None
+
+
+def set_creature_color(text, cid, colors):
+    """Set a companion's three colors ({"MC_R","MC_G","MC_B"} numbers), or give None
+    to remove them (default look). Only that creature's progression record changes."""
+    comp = _find(text, cid)
+    cols = None if colors is None else _clean_colors(colors)
+
+    def fix(obj):
+        for k in COLOR_KEYS:
+            obj = _obj_del(obj, k) if cols is None else _obj_set(obj, k, str(cols[k]))
+        return obj
+
+    out = _edit_records(text, comp, fix_progress=fix)
+    json.loads(out)
+    return out
+
+
+def add_companion(text, cls, level=1, nickname="", info=None, destination=None,
+                  color=None):
+    """Add a new tamed creature. Returns (new_text, where, notes).
+
+    destination: "party", "stable", or None (party if there is room, else stable).
+    color: None, a key of CREATURE_COLORS, or {"MC_R": n, "MC_G": n, "MC_B": n}.
+    """
+    cls = (cls or "").strip()
+    info = info or KNOWN_SPECIES.get(cls) or species_in_save(text).get(cls)
+    unverified = False
+    if not info:
+        if not valid_class_path(cls):
+            raise SystemExit(
+                "That doesn't look like a creature's internal name. It should look "
+                "like /Game/Pawns/Animals/Gecko/BP_Gecko.BP_Gecko_C")
+        info, unverified = dict(CUSTOM_INFO), True
+    lvl = _whole(level, "Level")
+    if lvl < 1:
+        raise SystemExit("Level must be at least 1.")
+    owner = _player_owner(text)
+    if not owner:
+        raise SystemExit("Couldn't find your player record in this save.")
+    found = _scan(text)
+    party_n = sum(1 for f in found if f["where"] == "party")
+    where = destination or ("party" if party_n < MAX_PARTY else "stable")
+    if where == "party" and party_n >= MAX_PARTY:
+        raise SystemExit(
+            f"You already have {MAX_PARTY} active companions, the most that can "
+            "follow you. Add this one to a stable instead.")
+    off = 1 if info["level_key"] == "NLevel" else 0
+    cid, pid, sid = _next_ids(text, 3)
+    prog = {info["level_key"]: lvl - off, "LQ": 1, "Attributes": {}, "Traits": [],
+            "OR": START_BOND, "Bred": True}
+    nick = (nickname or "").strip()
+    if nick:
+        prog["Name"] = nick
+    if color:
+        if isinstance(color, str):
+            spec = CREATURE_COLORS.get(color)
+            if not spec:
+                raise SystemExit("Unknown color. Choices: " + ", ".join(CREATURE_COLORS))
+            if spec.get("only") and cls != spec["only"]:
+                raise SystemExit(f"The {spec['label']} preset is only for "
+                                 f"{pretty_creature(spec['only'])}s.")
+            color = {k: spec[k] for k in COLOR_KEYS}
+        prog.update(_clean_colors(color))
+    dump = lambda o: json.dumps(o, separators=(",", ":"), ensure_ascii=False)
+    notes = []
+
+    if where == "party":
+        if text.count('"StoredTamedCreatures":') != 1:
+            raise SystemExit("This save has no companion section yet. Tame a creature "
+                             "in-game first, then try again.")
+        vs, ve = _tamed_span(text)
+        m = _abs_members(text, vs, ve)
+        pa, pb = m["PreSerializeCreatures"]
+        entry = {"Class": cls, "Id": cid}
+        recs = "," + dump({str(cid): {"Health": REVIVE_HEALTH, "OwningPlayer": owner}})[1:-1]
+        if info.get("subobject"):
+            entry["Subobject0"] = {"Id": sid, "InventoryItems": []}
+            recs += "," + dump({str(sid): {"InventoryItems": []}})[1:-1]
+        entry["CharProgression"] = {"Id": pid}
+        recs += "," + dump({str(pid): prog})[1:-1]
+        text = text[:ve - 1] + recs + text[ve - 1:]            # records first (later offset)
+        sep = "" if text[pa:pb] == "[]" else ","
+        text = text[:pb - 1] + sep + dump(entry) + text[pb - 1:]
+        notes.append(f"Added to your party ({party_n + 1}/{MAX_PARTY}).")
+    else:
+        if info.get("subobject"):
+            raise SystemExit("This creature type carries an inventory, and I haven't "
+                             "seen how a stabled one is saved, so it can't be added to "
+                             "a stable yet. Free up a party slot instead.")
+        sp = _stable_span(text)
+        if not sp:
+            raise SystemExit("This save has no stable section. Claim a tree and build "
+                             "a stable in-game first.")
+        vs, ve = sp
+        zero = {"X": 0, "Y": 0, "Z": 0}
+        entry = {"SerializedAnimal": {"Version": 2, "CreatureEntry": {
+            "SpawnInfo": {"Class": cls, "Transform": {
+                "Loc": zero, "Rot": zero, "Scale": {"X": 1, "Y": 1, "Z": 1}}, "Id": cid},
+            "PreSerialize": {"Id": cid, "CharProgression": {"Id": pid}}},
+            "Serialize": {str(cid): {"Health": REVIVE_HEALTH, "AIS": 1,
+                                     "OwningPlayer": owner},
+                          str(pid): prog}}}
+        sep = "" if text[vs:ve] == "[]" else ","
+        text = text[:ve - 1] + sep + dump(entry) + text[ve - 1:]
+        notes.append("Added to a stable.")
+    if unverified:
+        notes.append(
+            "UNVERIFIED creature name: if the game doesn't recognize it, the companion "
+            "may not appear or the game may not load the save. Test on a backup.")
+    elif info.get("guessed"):
+        notes.append(
+            "UNVERIFIED creature: this name is a GUESS from the game's folder naming; "
+            "the real class may be called something else. If it is wrong, the creature "
+            "won't appear and the game may refuse to load the save. Test on a backup.")
+    elif info.get("assumed") or info.get("imported"):
+        notes.append(
+            "UNVERIFIED creature: the name comes from the game, but how this creature "
+            "is saved has never been checked. It may not appear, or the game may not "
+            "load the save. Test on a backup.")
+    if color:
+        notes.append("Colors set." + ("" if cls == GECKO_CLASS else
+                     " Colors have only been seen on geckos, so this creature may "
+                     "ignore them."))
+    return text, where, notes
+
+
+CREATURE_NAME_RE = re.compile(
+    r"/Game/Pawns/(?:Animals/(?:[A-Za-z0-9_]+/)+|Humanoids/WyrdWeaver/)"
+    r"BP_([A-Za-z0-9_]+)\.BP_\1_C(?![A-Za-z0-9_])")
+ITEM_NAME_RE = re.compile(
+    r"/Game/Items/(?:[A-Za-z0-9_]+/)+BPI_([A-Za-z0-9_-]+)\.BPI_\1_C(?![A-Za-z0-9_-])")
+
+
+# Helper classes that live in the creature folders but are not creatures (effects,
+# camera shakes, spawners, NPC riders, base classes...).
+CREATURE_JUNK_RE = re.compile(
+    r"Trail|FX|Footstep|Zoom|Matinee|Spawner|Manager|Cosmetic|BP_C[SM]_|BP_PM_|"
+    r"Shake|Cine|Rider|BaseAnt|Jump|Abilities|Animation")
+# Items that are internal to the game (abstract base classes, test items, eggs that
+# are being incubated). They are still listed, because you asked for everything,
+# but they are labelled and the editor warns before adding one.
+ITEM_INTERNAL_RE = re.compile(r"Base|Test|/IncubatedEggs/")
+
+
+def names_from_text(text):
+    """Find creature and item internal names in any text (the SmallandNameDumper
+    file, a UE4SS object dump, a list someone shared...).
+    Returns (creature_paths, item_paths) as sets."""
+    creatures = {m.group(0) for m in CREATURE_NAME_RE.finditer(text)
+                 if not CREATURE_JUNK_RE.search(m.group(0).rsplit("/", 1)[-1])}
+    items = {m.group(0) for m in ITEM_NAME_RE.finditer(text)}
+    return creatures, items
+
+
+def species_choices(extra=None):
+    """[(label, class path, info)] for every creature type we can add: those seen in
+    saves, those named by the game, and any learned or imported."""
+    known = dict(GAME_CREATURES)
+    have = {pretty_creature(c).lower().replace(" ", "")
+            for c in list(known) + list(KNOWN_SPECIES) + list(extra or {})}
+    for c, i in GUESSED_CREATURES.items():       # a guess never hides a real name
+        if pretty_creature(c).lower().replace(" ", "") not in have and c not in known:
+            known[c] = i
+    known.update(extra or {})
+    known.update({c: i for c, i in KNOWN_SPECIES.items()
+                  if not i.get("assumed") or c not in known})
+    out = []
+    for c, i in known.items():
+        label = pretty_creature(c) + (
+            "  (guessed name)" if i.get("guessed") else
+            "  (untested)" if i.get("assumed") or i.get("imported") else "")
+        out.append((label, c, i))
+    return sorted(out, key=lambda x: x[0].lower())
+
+
+# ------------------------------------------------------- inventory: add / delete
+# Your inventory is a list of up to 40 entries ({"Class": item type, "Id": n})
+# under "PlayerInventory". Each entry's details (Quantity or Durability) live in a
+# separate record keyed by that Id in the top-level "Serialize" object, and the
+# hotbar points at items by Id. An item with no record data is a single, new item:
+# stackable items carry {"Quantity": n} only when n is more than 1, and tools,
+# weapons and armor carry no Durability until they are damaged.
+INVENTORY_SLOTS = 40
+STACK_FOLDERS = {"Resources", "Consumables", "Projectiles", "Baits"}   # assumed to stack
+ITEM_PATH_RE = re.compile(r"^/Game/Items/(?:[A-Za-z0-9_]+/)+BPI_([A-Za-z0-9_-]+)\.BPI_\1_C$")
+ITEM_IN_TEXT_RE = re.compile(r'"(/Game/Items/(?:[A-Za-z0-9_]+/)+BPI_([A-Za-z0-9_-]+)\.BPI_\2_C)"')
+
+# Item types whose exact internal names have been seen in real saves.
+KNOWN_ITEMS = (
+    "/Game/Items/ArmorSets/AcornSet/BPI_AcornSet_Helmet1.BPI_AcornSet_Helmet1_C",
+    "/Game/Items/ArmorSets/AcornSet/BPI_AcornSet_Helmet2.BPI_AcornSet_Helmet2_C",
+    "/Game/Items/ArmorSets/BackersSet/Arms/BPI_BackerSet_Arms.BPI_BackerSet_Arms_C",
+    "/Game/Items/ArmorSets/BackersSet/Helmet/BPI_BackerSet_Helmet.BPI_BackerSet_Helmet_C",
+    "/Game/Items/ArmorSets/BackersSet/Legs/BPI_BackerSet_Legs.BPI_BackerSet_Legs_C",
+    "/Game/Items/ArmorSets/BackersSet/Torso/BPI_BackerSet_Torso.BPI_BackerSet_Torso_C",
+    "/Game/Items/ArmorSets/BeeArmor2/Arms/BPI_BeeArmor2_Arms.BPI_BeeArmor2_Arms_C",
+    "/Game/Items/ArmorSets/BeeArmor2/Arms/Crystallized/BPI_BeeArmor2_ArmsCrystallized_Spring.BPI_BeeArmor2_ArmsCrystallized_Spring_C",
+    "/Game/Items/ArmorSets/BeeArmor2/Helmet/BPI_BeeArmor2_Helmet.BPI_BeeArmor2_Helmet_C",
+    "/Game/Items/ArmorSets/BeeArmor2/Helmet/Crystallized/BPI_BeeArmor2_HelmetCrystallized_Spring.BPI_BeeArmor2_HelmetCrystallized_Spring_C",
+    "/Game/Items/ArmorSets/BeeArmor2/Legs/BPI_BeeArmor2_Legs.BPI_BeeArmor2_Legs_C",
+    "/Game/Items/ArmorSets/BeeArmor2/Legs/Crystallized/BPI_BeeArmor2_LegsCrystallized_Spring.BPI_BeeArmor2_LegsCrystallized_Spring_C",
+    "/Game/Items/ArmorSets/BeeArmor2/Torso/BPI_BeeArmor2_Torso.BPI_BeeArmor2_Torso_C",
+    "/Game/Items/ArmorSets/BeeArmor2/Torso/Crystallized/BPI_BeeArmor2_TorsoCrystallized_Spring.BPI_BeeArmor2_TorsoCrystallized_Spring_C",
+    "/Game/Items/ArmorSets/BlackAntSet1/Arms/BPI_BlackAntSet1_Arms.BPI_BlackAntSet1_Arms_C",
+    "/Game/Items/ArmorSets/BlackAntSet1/Helmet/BPI_BlackAntSet1_Helmet.BPI_BlackAntSet1_Helmet_C",
+    "/Game/Items/ArmorSets/BlackAntSet1/Legs/BPI_BlackAntSet1_Legs.BPI_BlackAntSet1_Legs_C",
+    "/Game/Items/ArmorSets/BlackAntSet1/Torso/BPI_BlackAntSet1_Torso.BPI_BlackAntSet1_Torso_C",
+    "/Game/Items/ArmorSets/ChitinSet/Arms/BPI_ChitinArmor_Arms.BPI_ChitinArmor_Arms_C",
+    "/Game/Items/ArmorSets/ChitinSet/Helmet/BPI_ChitinArmor_Helmet.BPI_ChitinArmor_Helmet_C",
+    "/Game/Items/ArmorSets/ChitinSet/Legs/BPI_ChitinArmor_Legs.BPI_ChitinArmor_Legs_C",
+    "/Game/Items/ArmorSets/ChitinSet/Torso/BPI_ChitinArmor_Torso.BPI_ChitinArmor_Torso_C",
+    "/Game/Items/ArmorSets/DefaultArmor/Arms/BPI_DefaultArmor_Arms.BPI_DefaultArmor_Arms_C",
+    "/Game/Items/ArmorSets/DefaultArmor/Helmet/BPI_DefaultArmor_Helmet.BPI_DefaultArmor_Helmet_C",
+    "/Game/Items/ArmorSets/DefaultArmor/Legs/BPI_DefaultArmor_Legs.BPI_DefaultArmor_Legs_C",
+    "/Game/Items/ArmorSets/DefaultArmor/Torso/BPI_DefaultArmor_Torso.BPI_DefaultArmor_Torso_C",
+    "/Game/Items/ArmorSets/DrustanaSet1/Arms/BPI_DrustanaSet1_Arms.BPI_DrustanaSet1_Arms_C",
+    "/Game/Items/ArmorSets/DrustanaSet1/Helmet/BPI_DrustanaSet1_Helmet.BPI_DrustanaSet1_Helmet_C",
+    "/Game/Items/ArmorSets/DrustanaSet1/Legs/BPI_DrustanaSet1_Legs.BPI_DrustanaSet1_Legs_C",
+    "/Game/Items/ArmorSets/DrustanaSet1/Torso/BPI_DrustanaSet1_Torso.BPI_DrustanaSet1_Torso_C",
+    "/Game/Items/ArmorSets/EadricusHelmet/BPI_EadricusSet_Helmet.BPI_EadricusSet_Helmet_C",
+    "/Game/Items/ArmorSets/GhostAntSet1/Arms/BPI_GhostAntSet1_Arms.BPI_GhostAntSet1_Arms_C",
+    "/Game/Items/ArmorSets/GhostAntSet1/Helmet/BPI_GhostAntSet1_Helmet.BPI_GhostAntSet1_Helmet_C",
+    "/Game/Items/ArmorSets/GhostAntSet1/Legs/BPI_GhostAntSet1_Legs.BPI_GhostAntSet1_Legs_C",
+    "/Game/Items/ArmorSets/GhostAntSet1/Torso/BPI_GhostAntSet1_Torso.BPI_GhostAntSet1_Torso_C",
+    "/Game/Items/ArmorSets/IcarusSet1/Arms/BPI_IcarusSet_Arms.BPI_IcarusSet_Arms_C",
+    "/Game/Items/ArmorSets/IcarusSet1/Helmet/BPI_IcarusSet_Helmet.BPI_IcarusSet_Helmet_C",
+    "/Game/Items/ArmorSets/IcarusSet1/Legs/BPI_IcarusSet_Legs.BPI_IcarusSet_Legs_C",
+    "/Game/Items/ArmorSets/IcarusSet1/Torso/BPI_IcarusSet_Torso.BPI_IcarusSet_Torso_C",
+    "/Game/Items/ArmorSets/LisandraSet1/Arms/BPI_LisandraSet1_Arms.BPI_LisandraSet1_Arms_C",
+    "/Game/Items/ArmorSets/LisandraSet1/Helmet/BPI_LisandraSet1_Helmet.BPI_LisandraSet1_Helmet_C",
+    "/Game/Items/ArmorSets/LisandraSet1/Legs/BPI_LisandraSet1_Legs.BPI_LisandraSet1_Legs_C",
+    "/Game/Items/ArmorSets/LisandraSet1/Torso/BPI_LisandraSet1_Torso.BPI_LisandraSet1_Torso_C",
+    "/Game/Items/ArmorSets/MantisSet/Arms/BPI_MantisSet_Arms.BPI_MantisSet_Arms_C",
+    "/Game/Items/ArmorSets/MantisSet/Helmet/BPI_MantisSet_Helmet.BPI_MantisSet_Helmet_C",
+    "/Game/Items/ArmorSets/MantisSet/Legs/BPI_MantisSet_Legs.BPI_MantisSet_Legs_C",
+    "/Game/Items/ArmorSets/MantisSet/Torso/BPI_MantisSet_Torso.BPI_MantisSet_Torso_C",
+    "/Game/Items/ArmorSets/MirmekSet1/Arms/BPI_MirmekSet1_Arms.BPI_MirmekSet1_Arms_C",
+    "/Game/Items/ArmorSets/MirmekSet1/Helmet/BPI_MirmekSet1_Helmet.BPI_MirmekSet1_Helmet_C",
+    "/Game/Items/ArmorSets/MirmekSet1/Legs/BPI_MirmekSet1_Legs.BPI_MirmekSet1_Legs_C",
+    "/Game/Items/ArmorSets/MirmekSet1/Torso/BPI_MirmekSet1_Torso.BPI_MirmekSet1_Torso_C",
+    "/Game/Items/ArmorSets/Misc/JumpingLegs/BPI_JumpingBoots.BPI_JumpingBoots_C",
+    "/Game/Items/ArmorSets/PrimalSet1/Arms/BPI_PrimalSet1_Arms.BPI_PrimalSet1_Arms_C",
+    "/Game/Items/ArmorSets/PrimalSet1/Helmet/BPI_PrimalSet1_Helmet.BPI_PrimalSet1_Helmet_C",
+    "/Game/Items/ArmorSets/PrimalSet1/Legs/BPI_PrimalSet1_Legs.BPI_PrimalSet1_Legs_C",
+    "/Game/Items/ArmorSets/PrimalSet1/Torso/BPI_PrimalSet1_Torso.BPI_PrimalSet1_Torso_C",
+    "/Game/Items/ArmorSets/PyriteSet/Arms/BPI_PyriteSet_Arms.BPI_PyriteSet_Arms_C",
+    "/Game/Items/ArmorSets/PyriteSet/Arms/Crystalized/BPI_PyriteSet_ArmsCrystalized_Summer.BPI_PyriteSet_ArmsCrystalized_Summer_C",
+    "/Game/Items/ArmorSets/PyriteSet/Helmet/BPI_PyriteSet_Helmet.BPI_PyriteSet_Helmet_C",
+    "/Game/Items/ArmorSets/PyriteSet/Helmet/Crystallized/BPI_PyriteSet_HelmetCrystallized_Summer.BPI_PyriteSet_HelmetCrystallized_Summer_C",
+    "/Game/Items/ArmorSets/PyriteSet/Legs/BPI_PyriteSet_Legs.BPI_PyriteSet_Legs_C",
+    "/Game/Items/ArmorSets/PyriteSet/Legs/Crystallized/BPI_PyriteSet_LegsCrystalized_Summer.BPI_PyriteSet_LegsCrystalized_Summer_C",
+    "/Game/Items/ArmorSets/PyriteSet/Torso/BPI_PyriteSet_Torso.BPI_PyriteSet_Torso_C",
+    "/Game/Items/ArmorSets/PyriteSet/Torso/Crystallized/BPI_PyriteSet_TorsoCrystallized_Summer.BPI_PyriteSet_TorsoCrystallized_Summer_C",
+    "/Game/Items/ArmorSets/RodentSet/Arms/BPI_RodentSet_Arms.BPI_RodentSet_Arms_C",
+    "/Game/Items/ArmorSets/RodentSet/Arms/Crystallized/BPI_RodentSet_ArmsCrystalized_Winter.BPI_RodentSet_ArmsCrystalized_Winter_C",
+    "/Game/Items/ArmorSets/RodentSet/Helmet/BPI_RodentSet_Helmet.BPI_RodentSet_Helmet_C",
+    "/Game/Items/ArmorSets/RodentSet/Helmet/Crystallized/BPI_RodentSet_HelmetCrystalized_Winter.BPI_RodentSet_HelmetCrystalized_Winter_C",
+    "/Game/Items/ArmorSets/RodentSet/Legs/BPI_RodentSet_Legs.BPI_RodentSet_Legs_C",
+    "/Game/Items/ArmorSets/RodentSet/Legs/Crystallized/BPI_RodentSet_LegsCrystallized_Winter.BPI_RodentSet_LegsCrystallized_Winter_C",
+    "/Game/Items/ArmorSets/RodentSet/Torso/BPI_RodentSet_Torso.BPI_RodentSet_Torso_C",
+    "/Game/Items/ArmorSets/RodentSet/Torso/Crystallized/BPI_RodentSet_TorsoCrystallized_Winter.BPI_RodentSet_TorsoCrystallized_Winter_C",
+    "/Game/Items/ArmorSets/RodentSet2/Arms/BPI_WhiteRodentSet_Arms.BPI_WhiteRodentSet_Arms_C",
+    "/Game/Items/ArmorSets/RodentSet2/Arms/Crystallized/BPI_RodentSet2_Arms.BPI_RodentSet2_Arms_C",
+    "/Game/Items/ArmorSets/RodentSet2/Arms/Crystallized/BPI_WhiteRodentSet_ArmsCrystallized_Winter.BPI_WhiteRodentSet_ArmsCrystallized_Winter_C",
+    "/Game/Items/ArmorSets/RodentSet2/Helmet/BPI_WhiteRodentSet_Helmet.BPI_WhiteRodentSet_Helmet_C",
+    "/Game/Items/ArmorSets/RodentSet2/Helmet/Crystallized/BPI_WhiteRodentSetCrystallized_Helmet_Winter.BPI_WhiteRodentSetCrystallized_Helmet_Winter_C",
+    "/Game/Items/ArmorSets/RodentSet2/Legs/BPI_WhiteRodentSet_Legs.BPI_WhiteRodentSet_Legs_C",
+    "/Game/Items/ArmorSets/RodentSet2/Legs/Crystallized/BPI_WhiteRodentSet_LegsCrystallized_Winter.BPI_WhiteRodentSet_LegsCrystallized_Winter_C",
+    "/Game/Items/ArmorSets/RodentSet2/Torso/BPI_WhiteRodentSet_Torso.BPI_WhiteRodentSet_Torso_C",
+    "/Game/Items/ArmorSets/RodentSet2/Torso/Crystallized/BPI_WhiteRodentSet_TorsoCrystallized_Winter.BPI_WhiteRodentSet_TorsoCrystallized_Winter_C",
+    "/Game/Items/ArmorSets/RoyalBeeSet2/Arms/BPI_RoyalBeeSet2_Arms.BPI_RoyalBeeSet2_Arms_C",
+    "/Game/Items/ArmorSets/RoyalBeeSet2/Helmet/BPI_RoyalBeeSet2_Helmet.BPI_RoyalBeeSet2_Helmet_C",
+    "/Game/Items/ArmorSets/RoyalBeeSet2/Legs/BPI_RoyalBeeSet2_Legs.BPI_RoyalBeeSet2_Legs_C",
+    "/Game/Items/ArmorSets/RoyalBeeSet2/Torso/BPI_RoyalBeeSet2_Torso.BPI_RoyalBeeSet2_Torso_C",
+    "/Game/Items/ArmorSets/RufousMask/BPI_RufousSet_Helmet.BPI_RufousSet_Helmet_C",
+    "/Game/Items/ArmorSets/ScorpiolaminateSet/Arms/BPI_ScorpiolaminateSet_Arms.BPI_ScorpiolaminateSet_Arms_C",
+    "/Game/Items/ArmorSets/ScorpiolaminateSet/Arms/Crystallized/BPI_ScorpiolaminateSet_ArmsCrystallized_Autumn.BPI_ScorpiolaminateSet_ArmsCrystallized_Autumn_C",
+    "/Game/Items/ArmorSets/ScorpiolaminateSet/Helmet/BPI_ScorpiolaminateSet_Helmet.BPI_ScorpiolaminateSet_Helmet_C",
+    "/Game/Items/ArmorSets/ScorpiolaminateSet/Helmet/Crystallized/BPI_ScorpiolaminateSet_HelmetCrystallized_Autumn.BPI_ScorpiolaminateSet_HelmetCrystallized_Autumn_C",
+    "/Game/Items/ArmorSets/ScorpiolaminateSet/Legs/BPI_ScorpiolaminateSet_Legs.BPI_ScorpiolaminateSet_Legs_C",
+    "/Game/Items/ArmorSets/ScorpiolaminateSet/Legs/Crystallized/BPI_ScorpiolaminateSet_LegsCrystallized_Autumn.BPI_ScorpiolaminateSet_LegsCrystallized_Autumn_C",
+    "/Game/Items/ArmorSets/ScorpiolaminateSet/Torso/BPI_ScorpiolaminateSet_Torso.BPI_ScorpiolaminateSet_Torso_C",
+    "/Game/Items/ArmorSets/ScorpiolaminateSet/Torso/Crystallized/BPI_ScorpiolaminateSet_TorsoCrystallized_Autumn.BPI_ScorpiolaminateSet_TorsoCrystallized_Autumn_C",
+    "/Game/Items/ArmorSets/SkadiSet1/Arms/BPI_SkadiSet1_Arms.BPI_SkadiSet1_Arms_C",
+    "/Game/Items/ArmorSets/SkadiSet1/Helmet/BPI_SkadiSet1_Helmet.BPI_SkadiSet1_Helmet_C",
+    "/Game/Items/ArmorSets/SkadiSet1/Legs/BPI_SkadiSet1_Legs.BPI_SkadiSet1_Legs_C",
+    "/Game/Items/ArmorSets/SkadiSet1/Torso/BPI_SkadiSet1_Torso.BPI_SkadiSet1_Torso_C",
+    "/Game/Items/ArmorSets/SpiderSet1/Arms/BPI_SpiderSet1_Arms.BPI_SpiderSet1_Arms_C",
+    "/Game/Items/ArmorSets/SpiderSet1/Helmet/BPI_SpiderSet1_Helmet.BPI_SpiderSet1_Helmet_C",
+    "/Game/Items/ArmorSets/SpiderSet1/Legs/BPI_SpiderSet1_Legs.BPI_SpiderSet1_Legs_C",
+    "/Game/Items/ArmorSets/SpiderSet1/Torso/BPI_SpiderSet1_Torso.BPI_SpiderSet1_Torso_C",
+    "/Game/Items/ArmorSets/StoneSet1/Arms/BPI_SentinelSet1_Arms.BPI_SentinelSet1_Arms_C",
+    "/Game/Items/ArmorSets/StoneSet1/Helmet/BPI_SentinelSet1_Helmet.BPI_SentinelSet1_Helmet_C",
+    "/Game/Items/ArmorSets/StoneSet1/Legs/BPI_SentinelSet1_Legs.BPI_SentinelSet1_Legs_C",
+    "/Game/Items/ArmorSets/StoneSet1/Torso/BPI_SentinelSet1_Torso.BPI_SentinelSet1_Torso_C",
+    "/Game/Items/ArmorSets/TravelerSet/Arms/BPI_TravelerSet_Arms.BPI_TravelerSet_Arms_C",
+    "/Game/Items/ArmorSets/TravelerSet/Legs/BPI_TravelerSet_Legs.BPI_TravelerSet_Legs_C",
+    "/Game/Items/ArmorSets/TravelerSet/Torso/BPI_TravelerSet_Torso.BPI_TravelerSet_Torso_C",
+    "/Game/Items/ArmorSets/VanguardColdSet/Arms/BPI_VanguardCold_Arms.BPI_VanguardCold_Arms_C",
+    "/Game/Items/ArmorSets/VanguardColdSet/Legs/BPI_VanguardCold_Legs.BPI_VanguardCold_Legs_C",
+    "/Game/Items/ArmorSets/VanguardColdSet/Torso/BPI_VanguardCold_Torso.BPI_VanguardCold_Torso_C",
+    "/Game/Items/ArmorSets/VanguardHeatSet/Arms/BPI_VanguardHeat_Arms.BPI_VanguardHeat_Arms_C",
+    "/Game/Items/ArmorSets/VanguardHeatSet/Legs/BPI_VanguardHeat_Legs.BPI_VanguardHeat_Legs_C",
+    "/Game/Items/ArmorSets/VanguardHeatSet/Torso/BPI_VanguardHeat_Torso.BPI_VanguardHeat_Torso_C",
+    "/Game/Items/ArmorSets/WiccanSet1/Arms/BPI_WiccanSet1_Arms.BPI_WiccanSet1_Arms_C",
+    "/Game/Items/ArmorSets/WiccanSet1/Helmet/BPI_WiccanSet1_Helmet.BPI_WiccanSet1_Helmet_C",
+    "/Game/Items/ArmorSets/WiccanSet1/Legs/BPI_WiccanSet1_Legs.BPI_WiccanSet1_Legs_C",
+    "/Game/Items/ArmorSets/WiccanSet1/Torso/BPI_WiccanSet1_Torso.BPI_WiccanSet1_Torso_C",
+    "/Game/Items/ArmorSets/WyrdWeaverSet/Arms/BPI_WyrdweaverSet_Arms.BPI_WyrdweaverSet_Arms_C",
+    "/Game/Items/ArmorSets/WyrdWeaverSet/Helmet/BPI_WyrdweaverSet_Helmet.BPI_WyrdweaverSet_Helmet_C",
+    "/Game/Items/ArmorSets/WyrdWeaverSet/Legs/BPI_WyrdweaverSet_Legs.BPI_WyrdweaverSet_Legs_C",
+    "/Game/Items/ArmorSets/WyrdWeaverSet/Torso/BPI_WyrdweaverSet_Torso.BPI_WyrdweaverSet_Torso_C",
+    "/Game/Items/Baits/BPI_Bait_Basic.BPI_Bait_Basic_C",
+    "/Game/Items/Baits/BPI_Bait_Delicious.BPI_Bait_Delicious_C",
+    "/Game/Items/Baits/BPI_Bait_Superb.BPI_Bait_Superb_C",
+    "/Game/Items/Baits/BPI_Bait_Tasty.BPI_Bait_Tasty_C",
+    "/Game/Items/Baits/Old_Bait/BPI_BlackSpiderBait.BPI_BlackSpiderBait_C",
+    "/Game/Items/Baits/Old_Bait/BPI_DamselflyBait.BPI_DamselflyBait_C",
+    "/Game/Items/Baits/Old_Bait/BPI_GeckoBait.BPI_GeckoBait_C",
+    "/Game/Items/Baits/Old_Bait/BPI_GrasshopperBait.BPI_GrasshopperBait_C",
+    "/Game/Items/Baits/Old_Bait/BPI_HornetBait.BPI_HornetBait_C",
+    "/Game/Items/Baits/Old_Bait/BPI_LadybugTravelingKit.BPI_LadybugTravelingKit_C",
+    "/Game/Items/Baits/Old_Bait/BPI_ScorpionBait.BPI_ScorpionBait_C",
+    "/Game/Items/Consumables/AetherinTunnelKey/BPI_AetherinTunnelKey.BPI_AetherinTunnelKey_C",
+    "/Game/Items/Consumables/ApotecharyTable/BloodPotion/BPI_Con_BloodPotion.BPI_Con_BloodPotion_C",
+    "/Game/Items/Consumables/ApotecharyTable/HealthElixir/BPI_Con_HealthElixir.BPI_Con_HealthElixir_C",
+    "/Game/Items/Consumables/ApotecharyTable/HealthElixirGreater/BPI_Con_HealthElixirGreater.BPI_Con_HealthElixirGreater_C",
+    "/Game/Items/Consumables/ApotecharyTable/HealthElixirLesser/BPI_Con_HealthElixirLesser.BPI_Con_HealthElixirLesser_C",
+    "/Game/Items/Consumables/ApotecharyTable/JesterBrew/BPI_Con_JesterBrew.BPI_Con_JesterBrew_C",
+    "/Game/Items/Consumables/ApotecharyTable/LichenElixir/BPI_Con_LichenElixir.BPI_Con_LichenElixir_C",
+    "/Game/Items/Consumables/ApotecharyTable/LichenElixirGreater/BPI_Con_LichenElixirGreater.BPI_Con_LichenElixirGreater_C",
+    "/Game/Items/Consumables/ApotecharyTable/LichenElixirLesser/BPI_Con_LichenElixirLesser.BPI_Con_LichenElixirLesser_C",
+    "/Game/Items/Consumables/ApotecharyTable/PoisonAntidote/BPI_Con_PoisonAntidote.BPI_Con_PoisonAntidote_C",
+    "/Game/Items/Consumables/ApotecharyTable/PoisonResistanceBrew/BPI_Con_PoisonResistanceBrew.BPI_Con_PoisonResistanceBrew_C",
+    "/Game/Items/Consumables/ApotecharyTable/PoisonResistanceBrewLesser/BPI_Con_PoisonResistanceBrewLesser.BPI_Con_PoisonResistanceBrewLesser_C",
+    "/Game/Items/Consumables/ApotecharyTable/RodentBrew/BPI_Con_RodentBrew.BPI_Con_RodentBrew_C",
+    "/Game/Items/Consumables/ApotecharyTable/StaminaTonic/BPI_Con_StaminaTonic.BPI_Con_StaminaTonic_C",
+    "/Game/Items/Consumables/ApotecharyTable/StaminaTonicGreater/BPI_Con_StaminaTonicGreater.BPI_Con_StaminaTonicGreater_C",
+    "/Game/Items/Consumables/ApotecharyTable/StaminaTonicLesser/BPI_Con_StaminaTonicLesser.BPI_Con_StaminaTonicLesser_C",
+    "/Game/Items/Consumables/Campfire/AntSkewer/BPI_Con_AntSkewer.BPI_Con_AntSkewer_C",
+    "/Game/Items/Consumables/Campfire/BloodSausage/BPI_Con_BloodSausage.BPI_Con_BloodSausage_C",
+    "/Game/Items/Consumables/Campfire/GrilledGrasshopperLeg/BPI_Con_GrilledGrasshopperLeg.BPI_Con_GrilledGrasshopperLeg_C",
+    "/Game/Items/Consumables/Campfire/LubberRoast/BPI_Con_LubberRoast.BPI_Con_LubberRoast_C",
+    "/Game/Items/Consumables/Campfire/MushroomSteak/BPI_Con_MushroomSteak.BPI_Con_MushroomSteak_C",
+    "/Game/Items/Consumables/Campfire/PixieOmelette/BPI_Con_PixieOmelette.BPI_Con_PixieOmelette_C",
+    "/Game/Items/Consumables/Campfire/RedJerky/BPI_Con_RedJerky.BPI_Con_RedJerky_C",
+    "/Game/Items/Consumables/Cauldron/BlackberryJam/BPI_Con_BlackberryJam.BPI_Con_BlackberryJam_C",
+    "/Game/Items/Consumables/Cauldron/BloodSoup/BPI_Con_BloodSoup.BPI_Con_BloodSoup_C",
+    "/Game/Items/Consumables/Cauldron/BoiledPoisonedMushroom/BPI_Con_BoiledPoisonedMushroom.BPI_Con_BoiledPoisonedMushroom_C",
+    "/Game/Items/Consumables/Cauldron/FayChowder/BPI_Con_FayChowder.BPI_Con_FayChowder_C",
+    "/Game/Items/Consumables/Cauldron/FireflyBalm/BPI_Con_FireflyBalm.BPI_Con_FireflyBalm_C",
+    "/Game/Items/Consumables/Cauldron/ForestDelight/BPI_Con_ForestDelight.BPI_Con_ForestDelight_C",
+    "/Game/Items/Consumables/Cauldron/GarlicPudding/BPI_Con_GarlicPudding.BPI_Con_GarlicPudding_C",
+    "/Game/Items/Consumables/Cauldron/OffalBroth/BPI_Con_OffalBroth.BPI_Con_OffalBroth_C",
+    "/Game/Items/Consumables/Cauldron/ReishiSoup/BPI_Con_ReishiSoup.BPI_Con_ReishiSoup_C",
+    "/Game/Items/Consumables/Cauldron/SpiderStew/BPI_Con_SpiderStew.BPI_Con_SpiderStew_C",
+    "/Game/Items/Consumables/Cauldron/StrawberryJam/BPI_Con_StrawberryJam.BPI_Con_StrawberryJam_C",
+    "/Game/Items/Consumables/Cauldron/WoodlandBroth/BPI_Con_WoodlandBroth.BPI_Con_WoodlandBroth_C",
+    "/Game/Items/Consumables/ElixirOfLife/BPI_ElixirOfLife.BPI_ElixirOfLife_C",
+    "/Game/Items/Consumables/Halloween/Candy_Corn/BPI_Con_CandyCorn.BPI_Con_CandyCorn_C",
+    "/Game/Items/Consumables/Schematic/ArmorSet_Icarus/BPI_Schematic_ArmorSet_Icarus.BPI_Schematic_ArmorSet_Icarus_C",
+    "/Game/Items/Consumables/Schematic/ArmorSet_Scorpiolaminate/BPI_Schematic_ArmorSet_Scorpiolaminate.BPI_Schematic_ArmorSet_Scorpiolaminate_C",
+    "/Game/Items/Consumables/Schematic/Cosmetic_Flowers/BPI_Schematic_Cosmetic_Flowers.BPI_Schematic_Cosmetic_Flowers_C",
+    "/Game/Items/Consumables/Schematic/Cosmetic_Lights/BPI_Schematic_Cosmetic_Trophies.BPI_Schematic_Cosmetic_Trophies_C",
+    "/Game/Items/Consumables/Schematic/Cosmetic_Trophies/BPI_Schematic_Cosmetic_Lights.BPI_Schematic_Cosmetic_Lights_C",
+    "/Game/Items/Consumables/Schematic/Cosmetic_Vines/BPI_Schematic_Cosmetic_Vines.BPI_Schematic_Cosmetic_Vines_C",
+    "/Game/Items/Consumables/Schematic/Gear_IcarusWings/BPI_Schematic_Gear_IcarusWings.BPI_Schematic_Gear_IcarusWings_C",
+    "/Game/Items/Consumables/Schematic/MetalTier/BPI_Schematic_MetalTier.BPI_Schematic_MetalTier_C",
+    "/Game/Items/Consumables/Schematic/Rugs/BPI_Schematic_Rugs.BPI_Schematic_Rugs_C",
+    "/Game/Items/Consumables/Schematic/ScorpionBait/BPI_Schematic_ScorpionBait.BPI_Schematic_ScorpionBait_C",
+    "/Game/Items/Consumables/Schematic/TelsonHammer/BPI_Schematic_TelsonHammer.BPI_Schematic_TelsonHammer_C",
+    "/Game/Items/Consumables/StoneOven/BlackberryCake/BPI_Con_BlackberryCake.BPI_Con_BlackberryCake_C",
+    "/Game/Items/Consumables/StoneOven/CaramelizedAntHead/BPI_Con_CaramelizedAntHead.BPI_Con_CaramelizedAntHead_C",
+    "/Game/Items/Consumables/StoneOven/CaramelizedBeeHead/BPI_Con_CaramelizedBeeHead.BPI_Con_CaramelizedBeeHead_C",
+    "/Game/Items/Consumables/StoneOven/CaramelizedSpiderHead/BPI_Con_CaramelizedSpiderHead.BPI_Con_CaramelizedSpiderHead_C",
+    "/Game/Items/Consumables/StoneOven/Caramelized_MantisHead/BPI_Con_CaramelizedMantisHead.BPI_Con_CaramelizedMantisHead_C",
+    "/Game/Items/Consumables/StoneOven/HerptileRoulade/BPI_Con_HerptileRoulade.BPI_Con_HerptileRoulade_C",
+    "/Game/Items/Consumables/StoneOven/HoneyBiscuits/BPI_Con_HoneyBiscuits.BPI_Con_HoneyBiscuits_C",
+    "/Game/Items/Consumables/StoneOven/Rodent_Dumpling/BPI_Con_RodentDumpling.BPI_Con_RodentDumpling_C",
+    "/Game/Items/Consumables/StoneOven/SeedPie/BPI_Con_SeedPie.BPI_Con_SeedPie_C",
+    "/Game/Items/Consumables/StoneOven/SmallfolkCasserole/BPI_Con_SmallfolkCasserole.BPI_Con_SmallfolkCasserole_C",
+    "/Game/Items/Consumables/StoneOven/StrawberryCake/BPI_Con_StrawberryCake.BPI_Con_StrawberryCake_C",
+    "/Game/Items/Consumables/Uncooked/BeetleHeart/BPI_BeetleHeart.BPI_BeetleHeart_C",
+    "/Game/Items/Consumables/Uncooked/Blackberry/BPI_Blackberry.BPI_Blackberry_C",
+    "/Game/Items/Consumables/Uncooked/BugLymph/BPI_BugLymph.BPI_BugLymph_C",
+    "/Game/Items/Consumables/Uncooked/ForestStrawberry/BPI_ForestStrawberry.BPI_ForestStrawberry_C",
+    "/Game/Items/Consumables/Uncooked/HoneyCrumble/BPI_HoneyCrumble.BPI_HoneyCrumble_C",
+    "/Game/Items/Consumables/Uncooked/InsectEgg/BPI_InsectEgg.BPI_InsectEgg_C",
+    "/Game/Items/Consumables/Uncooked/Lichen/BPI_Lichen.BPI_Lichen_C",
+    "/Game/Items/Consumables/Uncooked/MushroomEdible/BPI_MushroomEdible.BPI_MushroomEdible_C",
+    "/Game/Items/Consumables/Uncooked/MushroomPoisonous/BPI_MushroomPoisonous.BPI_MushroomPoisonous_C",
+    "/Game/Items/Consumables/Uncooked/ReishiMushroom/BPI_ReishiMushroom.BPI_ReishiMushroom_C",
+    "/Game/Items/Consumables/Uncooked/RoachMeat/BPI_RoachMeat.BPI_RoachMeat_C",
+    "/Game/Items/Consumables/Uncooked/SpiderEye/BPI_SpiderEye.BPI_SpiderEye_C",
+    "/Game/Items/Consumables/Uncooked/ToadFlesh/BPI_ToadFlesh.BPI_ToadFlesh_C",
+    "/Game/Items/Consumables/Workbench/ClayPatch/BPI_Con_ClayPatch.BPI_Con_ClayPatch_C",
+    "/Game/Items/Consumables/Workbench/DroneBandage/BPI_Con_DroneBandage.BPI_Con_DroneBandage_C",
+    "/Game/Items/Consumables/Workbench/RepairKit/BPI_Con_RepairKit.BPI_Con_RepairKit_C",
+    "/Game/Items/Consumables/Workbench/SimpleBandage/BPI_Con_SimpleBandage.BPI_Con_SimpleBandage_C",
+    "/Game/Items/Consumables/WyrdweaverTable/WyrdElixir_Greater/BPI_Con_WyrdElixir_Greater.BPI_Con_WyrdElixir_Greater_C",
+    "/Game/Items/Consumables/WyrdweaverTable/WyrdElixir_Lesser/BPI_Con_WyrdElixir_Lesser.BPI_Con_WyrdElixir_Lesser_C",
+    "/Game/Items/Deployable/Defensive/Bones/BPI_FloorSpikes_BoneBlades.BPI_FloorSpikes_BoneBlades_C",
+    "/Game/Items/Deployable/Defensive/Bones/BPI_SpikeWall_X_BoneBlades.BPI_SpikeWall_X_BoneBlades_C",
+    "/Game/Items/Deployable/Defensive/Cobwebs/BPI_CobWebWall_X_01.BPI_CobWebWall_X_01_C",
+    "/Game/Items/Deployable/Defensive/Cobwebs/BPI_FloorSpikes_Cobwebs.BPI_FloorSpikes_Cobwebs_C",
+    "/Game/Items/Deployable/Defensive/Honey/BPI_FloorSpikes_HoneyPuddle.BPI_FloorSpikes_HoneyPuddle_C",
+    "/Game/Items/Deployable/Defensive/Metal/BPI_FloorSpikes_Metal.BPI_FloorSpikes_Metal_C",
+    "/Game/Items/Deployable/Defensive/Metal/BPI_SpikeWall_X_Metal.BPI_SpikeWall_X_Metal_C",
+    "/Game/Items/Deployable/Defensive/Stingers/BPI_FloorSpikes_Stingers.BPI_FloorSpikes_Stingers_C",
+    "/Game/Items/Deployable/Defensive/Stingers/BPI_SpikeWall_X_RazorWireMandible.BPI_SpikeWall_X_RazorWireMandible_C",
+    "/Game/Items/Deployable/Defensive/Wood/BPI_FloorSpikes_Wood.BPI_FloorSpikes_Wood_C",
+    "/Game/Items/Deployable/Defensive/Wood/BPI_SpikeWall_X_Wood.BPI_SpikeWall_X_Wood_C",
+    "/Game/Items/Deployable/Landmine/BPI_Landmine_Firesand.BPI_Landmine_Firesand_C",
+    "/Game/Items/Deployable/Landmine/BPI_Landmine_Stink.BPI_Landmine_Stink_C",
+    "/Game/Items/Deployable/Resonator/BPI_Resonator.BPI_Resonator_C",
+    "/Game/Items/Deployable/TamingTraps/BPI_TamingTrap_Advanced.BPI_TamingTrap_Advanced_C",
+    "/Game/Items/Deployable/TamingTraps/BPI_TamingTrap_Basic.BPI_TamingTrap_Basic_C",
+    "/Game/Items/Deployable/TamingTraps/BPI_TamingTrap_Improved.BPI_TamingTrap_Improved_C",
+    "/Game/Items/Deployable/TamingTraps/BPI_TamingTrap_Supreme.BPI_TamingTrap_Supreme_C",
+    "/Game/Items/Gear/Wings/DrustanaWings1/BPI_DrustanaWings1.BPI_DrustanaWings1_C",
+    "/Game/Items/Gear/Wings/Eadricarus/BPI_EadricusGlidingWings.BPI_EadricusGlidingWings_C",
+    "/Game/Items/Gear/Wings/Icarus/BPI_IcarusGlidingWings.BPI_IcarusGlidingWings_C",
+    "/Game/Items/Gear/Wings/Sapphire/BPI_SapphireGlidingWings.BPI_SapphireGlidingWings_C",
+    "/Game/Items/Gear/Wings/Simple/BPI_SimpleGlidingWings.BPI_SimpleGlidingWings_C",
+    "/Game/Items/Gear/Wings/SkadiWings1/BPI_SkadiWings1.BPI_SkadiWings1_C",
+    "/Game/Items/Orb/BPI_WyrdOrb.BPI_WyrdOrb_C",
+    "/Game/Items/Other/BPI_AncientCloverSeal.BPI_AncientCloverSeal_C",
+    "/Game/Items/Other/BPI_CloverLeafJewel_Blue.BPI_CloverLeafJewel_Blue_C",
+    "/Game/Items/Other/BPI_CloverLeafJewel_Green.BPI_CloverLeafJewel_Green_C",
+    "/Game/Items/Other/BPI_CloverLeafJewel_Red.BPI_CloverLeafJewel_Red_C",
+    "/Game/Items/Other/BPI_CloverLeafJewel_Yellow.BPI_CloverLeafJewel_Yellow_C",
+    "/Game/Items/Other/BPI_Coin.BPI_Coin_C",
+    "/Game/Items/Other/BPI_ContributionPoint.BPI_ContributionPoint_C",
+    "/Game/Items/Other/BPI_HealingPotionRecipe_TopHalf.BPI_HealingPotionRecipe_TopHalf_C",
+    "/Game/Items/Other/BPI_OldTongueTome.BPI_OldTongueTome_C",
+    "/Game/Items/Other/Golfball/BPI_GolfBall.BPI_GolfBall_C",
+    "/Game/Items/Other/SummoningPebble/BPI_SummoningPebble.BPI_SummoningPebble_C",
+    "/Game/Items/Projectiles/FireArrow/BPI_FireArrow.BPI_FireArrow_C",
+    "/Game/Items/Projectiles/FlintArrow/BPI_FlintArrow.BPI_FlintArrow_C",
+    "/Game/Items/Projectiles/Hook/BPI_Hook.BPI_Hook_C",
+    "/Game/Items/Projectiles/IronAmmo/BPI_IronAmmo.BPI_IronAmmo_C",
+    "/Game/Items/Projectiles/LongArrow/BPI_LongArrow.BPI_LongArrow_C",
+    "/Game/Items/Projectiles/PoisonArrow/BPI_PoisonArrow.BPI_PoisonArrow_C",
+    "/Game/Items/Projectiles/PoisonDart/BPI_PoisonDart.BPI_PoisonDart_C",
+    "/Game/Items/Projectiles/PyriteArrow/BPI_PyriteArrow.BPI_PyriteArrow_C",
+    "/Game/Items/Projectiles/UrticatingDart/BPI_UrticatingDart.BPI_UrticatingDart_C",
+    "/Game/Items/Projectiles/WoodArrow/BPI_WoodArrow.BPI_WoodArrow_C",
+    "/Game/Items/RangedWeapons/Blowgun/BPI_Blowgun.BPI_Blowgun_C",
+    "/Game/Items/RangedWeapons/Bow/ChitinBow/BPI_ChitinBow.BPI_ChitinBow_C",
+    "/Game/Items/RangedWeapons/Bow/CompositeBow/BPI_CompositeBow.BPI_CompositeBow_C",
+    "/Game/Items/RangedWeapons/Bow/RecurveBow/BPI_RecurveBow.BPI_RecurveBow_C",
+    "/Game/Items/RangedWeapons/Bow/SimpleBow/BPI_SimpleBow.BPI_SimpleBow_C",
+    "/Game/Items/RangedWeapons/Bow/YuletideRecurveBow/BPI_YuletideRecurveBow.BPI_YuletideRecurveBow_C",
+    "/Game/Items/RangedWeapons/Firearms/HandCannon/BPI_HandCannon.BPI_HandCannon_C",
+    "/Game/Items/RangedWeapons/Firearms/Musket/BPI_Musket.BPI_Musket_C",
+    "/Game/Items/RangedWeapons/Grenade/Firesand/BPI_FiresandGrenade.BPI_FiresandGrenade_C",
+    "/Game/Items/RangedWeapons/Grenade/StinkBomb/BPI_StinkBomb.BPI_StinkBomb_C",
+    "/Game/Items/Resources/BPI_Acorn.BPI_Acorn_C",
+    "/Game/Items/Resources/BPI_AlbinoSpiderEye.BPI_AlbinoSpiderEye_C",
+    "/Game/Items/Resources/BPI_AmphibianHide.BPI_AmphibianHide_C",
+    "/Game/Items/Resources/BPI_AmphibianLeather.BPI_AmphibianLeather_C",
+    "/Game/Items/Resources/BPI_AntHead.BPI_AntHead_C",
+    "/Game/Items/Resources/BPI_AntMandible.BPI_AntMandible_C",
+    "/Game/Items/Resources/BPI_Bark.BPI_Bark_C",
+    "/Game/Items/Resources/BPI_BeeHead.BPI_BeeHead_C",
+    "/Game/Items/Resources/BPI_BloodDrop.BPI_BloodDrop_C",
+    "/Game/Items/Resources/BPI_BlueTitEgg.BPI_BlueTitEgg_C",
+    "/Game/Items/Resources/BPI_BoneFragments.BPI_BoneFragments_C",
+    "/Game/Items/Resources/BPI_Bones.BPI_Bones_C",
+    "/Game/Items/Resources/BPI_Bottlecap.BPI_Bottlecap_C",
+    "/Game/Items/Resources/BPI_Charcoal.BPI_Charcoal_C",
+    "/Game/Items/Resources/BPI_Chitin.BPI_Chitin_C",
+    "/Game/Items/Resources/BPI_Clay.BPI_Clay_C",
+    "/Game/Items/Resources/BPI_ClayMortar.BPI_ClayMortar_C",
+    "/Game/Items/Resources/BPI_ColonySpiderAbdomen.BPI_ColonySpiderAbdomen_C",
+    "/Game/Items/Resources/BPI_CrystalByproduct.BPI_CrystalByproduct_C",
+    "/Game/Items/Resources/BPI_Ectoplasm.BPI_Ectoplasm_C",
+    "/Game/Items/Resources/BPI_Feather.BPI_Feather_C",
+    "/Game/Items/Resources/BPI_Fiber.BPI_Fiber_C",
+    "/Game/Items/Resources/BPI_FiberString.BPI_FiberString_C",
+    "/Game/Items/Resources/BPI_FireflyJuice.BPI_FireflyJuice_C",
+    "/Game/Items/Resources/BPI_Flint.BPI_Flint_C",
+    "/Game/Items/Resources/BPI_Flour.BPI_Flour_C",
+    "/Game/Items/Resources/BPI_GarlicLeaf.BPI_GarlicLeaf_C",
+    "/Game/Items/Resources/BPI_GoldBullion.BPI_GoldBullion_C",
+    "/Game/Items/Resources/BPI_GoldScrap.BPI_GoldScrap_C",
+    "/Game/Items/Resources/BPI_GrasshopperLeg.BPI_GrasshopperLeg_C",
+    "/Game/Items/Resources/BPI_Gunpowder.BPI_Gunpowder_C",
+    "/Game/Items/Resources/BPI_InsectFat.BPI_InsectFat_C",
+    "/Game/Items/Resources/BPI_InsectSting.BPI_InsectSting_C",
+    "/Game/Items/Resources/BPI_InsectWings.BPI_InsectWings_C",
+    "/Game/Items/Resources/BPI_IronIngot.BPI_IronIngot_C",
+    "/Game/Items/Resources/BPI_Ironwood.BPI_Ironwood_C",
+    "/Game/Items/Resources/BPI_KingStagPincer.BPI_KingStagPincer_C",
+    "/Game/Items/Resources/BPI_LeafBlades.BPI_LeafBlades_C",
+    "/Game/Items/Resources/BPI_LichenPulp.BPI_LichenPulp_C",
+    "/Game/Items/Resources/BPI_LizardClaw.BPI_LizardClaw_C",
+    "/Game/Items/Resources/BPI_LubberFemur.BPI_LubberFemur_C",
+    "/Game/Items/Resources/BPI_MantisHead.BPI_MantisHead_C",
+    "/Game/Items/Resources/BPI_MetalPiece.BPI_MetalPiece_C",
+    "/Game/Items/Resources/BPI_MouseFur.BPI_MouseFur_C",
+    "/Game/Items/Resources/BPI_MouseFurWhite.BPI_MouseFurWhite_C",
+    "/Game/Items/Resources/BPI_MouseHide.BPI_MouseHide_C",
+    "/Game/Items/Resources/BPI_MushyCompound.BPI_MushyCompound_C",
+    "/Game/Items/Resources/BPI_Nectar.BPI_Nectar_C",
+    "/Game/Items/Resources/BPI_Petal.BPI_Petal_C",
+    "/Game/Items/Resources/BPI_PoisonGland.BPI_PoisonGland_C",
+    "/Game/Items/Resources/BPI_Pyrite.BPI_Pyrite_C",
+    "/Game/Items/Resources/BPI_RefinedChitin.BPI_RefinedChitin_C",
+    "/Game/Items/Resources/BPI_RefinedSaltpeter.BPI_RefinedSaltpeter_C",
+    "/Game/Items/Resources/BPI_RefinedSulphur.BPI_RefinedSulphur_C",
+    "/Game/Items/Resources/BPI_RefinedWood.BPI_RefinedWood_C",
+    "/Game/Items/Resources/BPI_ReishiLeather.BPI_ReishiLeather_C",
+    "/Game/Items/Resources/BPI_Resin.BPI_Resin_C",
+    "/Game/Items/Resources/BPI_RhinoSplitHorn.BPI_RhinoSplitHorn_C",
+    "/Game/Items/Resources/BPI_SaltPeter.BPI_SaltPeter_C",
+    "/Game/Items/Resources/BPI_SapphireWings.BPI_SapphireWings_C",
+    "/Game/Items/Resources/BPI_ScorpionChitin.BPI_ScorpionChitin_C",
+    "/Game/Items/Resources/BPI_ScorpionTelson.BPI_ScorpionTelson_C",
+    "/Game/Items/Resources/BPI_Screw.BPI_Screw_C",
+    "/Game/Items/Resources/BPI_SeedOil.BPI_SeedOil_C",
+    "/Game/Items/Resources/BPI_Seeds.BPI_Seeds_C",
+    "/Game/Items/Resources/BPI_SerratedChitin.BPI_SerratedChitin_C",
+    "/Game/Items/Resources/BPI_Seta.BPI_Seta_C",
+    "/Game/Items/Resources/BPI_Silk.BPI_Silk_C",
+    "/Game/Items/Resources/BPI_SilkThread.BPI_SilkThread_C",
+    "/Game/Items/Resources/BPI_SnakeFang.BPI_SnakeFang_C",
+    "/Game/Items/Resources/BPI_SnakeLeather.BPI_SnakeLeather_C",
+    "/Game/Items/Resources/BPI_SnakeSkin.BPI_SnakeSkin_C",
+    "/Game/Items/Resources/BPI_SorrelLeaf.BPI_SorrelLeaf_C",
+    "/Game/Items/Resources/BPI_SpiderHead.BPI_SpiderHead_C",
+    "/Game/Items/Resources/BPI_SpiderMatriarchFang.BPI_SpiderMatriarchFang_C",
+    "/Game/Items/Resources/BPI_StinkGland.BPI_StinkGland_C",
+    "/Game/Items/Resources/BPI_Stone.BPI_Stone_C",
+    "/Game/Items/Resources/BPI_StoneBrick.BPI_StoneBrick_C",
+    "/Game/Items/Resources/BPI_Sulphur.BPI_Sulphur_C",
+    "/Game/Items/Resources/BPI_TextilePatch.BPI_TextilePatch_C",
+    "/Game/Items/Resources/BPI_TibialSpine.BPI_TibialSpine_C",
+    "/Game/Items/Resources/BPI_UrticatingHair.BPI_UrticatingHair_C",
+    "/Game/Items/Resources/BPI_WaspQueenHead.BPI_WaspQueenHead_C",
+    "/Game/Items/Resources/BPI_Wood.BPI_Wood_C",
+    "/Game/Items/Resources/Banners/BPI_DrustanaBanner1.BPI_DrustanaBanner1_C",
+    "/Game/Items/Resources/Banners/BPI_DrustanaBanner2.BPI_DrustanaBanner2_C",
+    "/Game/Items/Resources/Banners/BPI_LisandraBanner1.BPI_LisandraBanner1_C",
+    "/Game/Items/Resources/Banners/BPI_LisandraBanner2.BPI_LisandraBanner2_C",
+    "/Game/Items/Resources/Banners/BPI_MirmekBanner1.BPI_MirmekBanner1_C",
+    "/Game/Items/Resources/Banners/BPI_MirmekBanner2.BPI_MirmekBanner2_C",
+    "/Game/Items/Resources/Banners/BPI_SkadiBanner1.BPI_SkadiBanner1_C",
+    "/Game/Items/Resources/Banners/BPI_SkadiBanner2.BPI_SkadiBanner2_C",
+    "/Game/Items/Resources/ChessPieces/BPI_CP_Bishop_Black.BPI_CP_Bishop_Black_C",
+    "/Game/Items/Resources/ChessPieces/BPI_CP_Bishop_White.BPI_CP_Bishop_White_C",
+    "/Game/Items/Resources/ChessPieces/BPI_CP_King_Black.BPI_CP_King_Black_C",
+    "/Game/Items/Resources/ChessPieces/BPI_CP_King_White.BPI_CP_King_White_C",
+    "/Game/Items/Resources/ChessPieces/BPI_CP_Knight_Black.BPI_CP_Knight_Black_C",
+    "/Game/Items/Resources/ChessPieces/BPI_CP_Knight_White.BPI_CP_Knight_White_C",
+    "/Game/Items/Resources/ChessPieces/BPI_CP_Pawn_Black.BPI_CP_Pawn_Black_C",
+    "/Game/Items/Resources/ChessPieces/BPI_CP_Pawn_White.BPI_CP_Pawn_White_C",
+    "/Game/Items/Resources/ChessPieces/BPI_CP_Queen_Black.BPI_CP_Queen_Black_C",
+    "/Game/Items/Resources/ChessPieces/BPI_CP_Queen_White.BPI_CP_Queen_White_C",
+    "/Game/Items/Resources/ChessPieces/BPI_CP_Rook_Black.BPI_CP_Rook_Black_C",
+    "/Game/Items/Resources/ChessPieces/BPI_CP_Rook_White.BPI_CP_Rook_White_C",
+    "/Game/Items/Resources/CrystalShards/BPI_CrystalShard_Autumn.BPI_CrystalShard_Autumn_C",
+    "/Game/Items/Resources/CrystalShards/BPI_CrystalShard_Spring.BPI_CrystalShard_Spring_C",
+    "/Game/Items/Resources/CrystalShards/BPI_CrystalShard_Summer.BPI_CrystalShard_Summer_C",
+    "/Game/Items/Resources/CrystalShards/BPI_CrystalShard_Winter.BPI_CrystalShard_Winter_C",
+    "/Game/Items/Resources/Eggs/Bee/BPI_EggBee.BPI_EggBee_C",
+    "/Game/Items/Resources/Eggs/BeeDrone/BPI_EggBeeDrone.BPI_EggBeeDrone_C",
+    "/Game/Items/Resources/Eggs/BlackAnt_Warrior/BPI_EggBlackAnt_Warrior.BPI_EggBlackAnt_Warrior_C",
+    "/Game/Items/Resources/Eggs/BlackAnt_Worker/BPI_EggBlackAnt_Worker.BPI_EggBlackAnt_Worker_C",
+    "/Game/Items/Resources/Eggs/BlackWidow/BPI_EggBlackWidow.BPI_EggBlackWidow_C",
+    "/Game/Items/Resources/Eggs/BullAnt/BPI_EggBullAnt.BPI_EggBullAnt_C",
+    "/Game/Items/Resources/Eggs/Cockroach/BPI_EggCockroach.BPI_EggCockroach_C",
+    "/Game/Items/Resources/Eggs/ColonySpider/BPI_EggColonySpider.BPI_EggColonySpider_C",
+    "/Game/Items/Resources/Eggs/DawnAnt/BPI_EggDawnAnt.BPI_EggDawnAnt_C",
+    "/Game/Items/Resources/Eggs/Dragonfly/BPI_EggDragonfly.BPI_EggDragonfly_C",
+    "/Game/Items/Resources/Eggs/Dragonfly_Nocturnal/BPI_EggDragonfly_Nocturnal.BPI_EggDragonfly_Nocturnal_C",
+    "/Game/Items/Resources/Eggs/Fly/BPI_EggFly.BPI_EggFly_C",
+    "/Game/Items/Resources/Eggs/Gecko/BPI_EggGecko.BPI_EggGecko_C",
+    "/Game/Items/Resources/Eggs/Grasshopper/BPI_EggGrasshopper.BPI_EggGrasshopper_C",
+    "/Game/Items/Resources/Eggs/Grasshopper_Nocturnal/BPI_EggGrasshopperNocturnal.BPI_EggGrasshopperNocturnal_C",
+    "/Game/Items/Resources/Eggs/GreenBeetle/BPI_EggGreenBeetle.BPI_EggGreenBeetle_C",
+    "/Game/Items/Resources/Eggs/HornedBeetle/BPI_EggHornedBeetle.BPI_EggHornedBeetle_C",
+    "/Game/Items/Resources/Eggs/Hornet/BPI_EggHornet.BPI_EggHornet_C",
+    "/Game/Items/Resources/Eggs/JumpingSpider/BPI_EggJumpingSpider.BPI_EggJumpingSpider_C",
+    "/Game/Items/Resources/Eggs/Ladybug_Nocturnal/BPI_EggLadybugNocturnal.BPI_EggLadybugNocturnal_C",
+    "/Game/Items/Resources/Eggs/Lizard/BPI_EggLizard.BPI_EggLizard_C",
+    "/Game/Items/Resources/Eggs/Lubber/BPI_EggLubber.BPI_EggLubber_C",
+    "/Game/Items/Resources/Eggs/Mantis/BPI_EggMantis.BPI_EggMantis_C",
+    "/Game/Items/Resources/Eggs/Mosquito/BPI_EggMosquito.BPI_EggMosquito_C",
+    "/Game/Items/Resources/Eggs/Mouse/BPI_EggMouseInfant.BPI_EggMouseInfant_C",
+    "/Game/Items/Resources/Eggs/Sawyer/BPI_EggSawyer.BPI_EggSawyer_C",
+    "/Game/Items/Resources/Eggs/Scorpion/BPI_EggScorpion.BPI_EggScorpion_C",
+    "/Game/Items/Resources/Eggs/Snake/BPI_EggSnake.BPI_EggSnake_C",
+    "/Game/Items/Resources/Eggs/Spider_Nocturnal/BPI_EggSpider_Nocturnal.BPI_EggSpider_Nocturnal_C",
+    "/Game/Items/Resources/Eggs/StagBeetle/BPI_EggStagBeetle.BPI_EggStagBeetle_C",
+    "/Game/Items/Resources/Eggs/Stinkbug/BPI_EggStinkbug.BPI_EggStinkbug_C",
+    "/Game/Items/Resources/Eggs/Tarantula/BPI_EggTarantula.BPI_EggTarantula_C",
+    "/Game/Items/Resources/Eggs/TarantulaHawkWasp/BPI_EggTarantulaHawkWasp.BPI_EggTarantulaHawkWasp_C",
+    "/Game/Items/Resources/Eggs/Wasp/BPI_EggWasp.BPI_EggWasp_C",
+    "/Game/Items/Resources/Eggs/Waterbug/BPI_EggWaterbug.BPI_EggWaterbug_C",
+    "/Game/Items/Resources/Eggs/WolfSpider/BPI_EggWolfSpider.BPI_EggWolfSpider_C",
+    "/Game/Items/Resources/ToyCubes/BPI_TC_Blue.BPI_TC_Blue_C",
+    "/Game/Items/Resources/ToyCubes/BPI_TC_Green.BPI_TC_Green_C",
+    "/Game/Items/Resources/ToyCubes/BPI_TC_Orange.BPI_TC_Orange_C",
+    "/Game/Items/Resources/ToyCubes/BPI_TC_Red.BPI_TC_Red_C",
+    "/Game/Items/Resources/ToyCubes/BPI_TC_Yellow.BPI_TC_Yellow_C",
+    "/Game/Items/Resources/ToySoldiers/BPI_TS_01.BPI_TS_01_C",
+    "/Game/Items/Resources/ToySoldiers/BPI_TS_02.BPI_TS_02_C",
+    "/Game/Items/Resources/ToySoldiers/BPI_TS_03.BPI_TS_03_C",
+    "/Game/Items/Resources/ToySoldiers/BPI_TS_04.BPI_TS_04_C",
+    "/Game/Items/Resources/ToySoldiers/BPI_TS_05.BPI_TS_05_C",
+    "/Game/Items/Staffs/Basic/BPI_Staff_Basic.BPI_Staff_Basic_C",
+    "/Game/Items/Staffs/Basic/Summer/BPI_Staff_Basic_Summer.BPI_Staff_Basic_Summer_C",
+    "/Game/Items/Staffs/Wyrdweaver/BPI_Staff_Wyrdweaver.BPI_Staff_Wyrdweaver_C",
+    "/Game/Items/Tools/BuildersHammer/BPI_BuildersHammer.BPI_BuildersHammer_C",
+    "/Game/Items/Tools/CreatureWhistle/BPI_CreatureWhistle.BPI_CreatureWhistle_C",
+    "/Game/Items/Tools/CrystalTorches/Autumn/BPI_CrystalTorch_Autumn.BPI_CrystalTorch_Autumn_C",
+    "/Game/Items/Tools/CrystalTorches/Spring/BPI_CrystalTorch_Spring.BPI_CrystalTorch_Spring_C",
+    "/Game/Items/Tools/CrystalTorches/Summer/BPI_CrystalTorch_Summer.BPI_CrystalTorch_Summer_C",
+    "/Game/Items/Tools/CrystalTorches/Winter/BPI_CrystalTorch_Winter.BPI_CrystalTorch_Winter_C",
+    "/Game/Items/Tools/FireflyTorch/BPI_FireflyTorch.BPI_FireflyTorch_C",
+    "/Game/Items/Tools/FlintHatchet/BPI_FlintHatchet.BPI_FlintHatchet_C",
+    "/Game/Items/Tools/FlintPickaxe/BPI_FlintPickaxe.BPI_FlintPickaxe_C",
+    "/Game/Items/Tools/GrapplingHook/BPI_GrapplingHook.BPI_GrapplingHook_C",
+    "/Game/Items/Tools/IronPickaxe/BPI_IronPickAxe.BPI_IronPickAxe_C",
+    "/Game/Items/Tools/MandibularPickAxe/BPI_MandibularPickAxe.BPI_MandibularPickAxe_C",
+    "/Game/Items/Tools/PaintBrush/BPI_PaintBrush.BPI_PaintBrush_C",
+    "/Game/Items/Tools/PyriteHatchet/BPI_PyriteHatchet.BPI_PyriteHatchet_C",
+    "/Game/Items/Tools/PyritePickaxe/BPI_PyritePickaxe.BPI_PyritePickaxe_C",
+    "/Game/Items/Tools/RevivalTool/BPI_RevivalTool.BPI_RevivalTool_C",
+    "/Game/Items/Tools/RevivalToolGuild/BPI_RevivalToolGuild.BPI_RevivalToolGuild_C",
+    "/Game/Items/Tools/ScrapPickaxe/BPI_SpikePickaxe.BPI_SpikePickaxe_C",
+    "/Game/Items/Tools/Shears/BPI_Shears.BPI_Shears_C",
+    "/Game/Items/Tools/StoneHatchet/BPI_StoneHatchet.BPI_StoneHatchet_C",
+    "/Game/Items/Tools/WoodHatchet/BPI_WoodHatchet.BPI_WoodHatchet_C",
+    "/Game/Items/Weapons/Axes/ChitinAxe/BPI_ChitinAxe.BPI_ChitinAxe_C",
+    "/Game/Items/Weapons/Axes/MetalAxe/BPI_MetalAxe.BPI_MetalAxe_C",
+    "/Game/Items/Weapons/Club/Bone_Club/BPI_BoneMace.BPI_BoneMace_C",
+    "/Game/Items/Weapons/Club/LubberMace/BPI_LubberMace.BPI_LubberMace_C",
+    "/Game/Items/Weapons/Club/Torch/BPI_Torch.BPI_Torch_C",
+    "/Game/Items/Weapons/Club/WoodClub/BPI_WoodClub.BPI_WoodClub_C",
+    "/Game/Items/Weapons/Hammers/MetalHammer/BPI_MetalHammer.BPI_MetalHammer_C",
+    "/Game/Items/Weapons/Hammers/Morningstar/BPI_Morningstar.BPI_Morningstar_C",
+    "/Game/Items/Weapons/Hammers/PoisonedMace/BPI_PoisonedMace.BPI_PoisonedMace_C",
+    "/Game/Items/Weapons/Hammers/PyriteHammer/BPI_PyriteHammer.BPI_PyriteHammer_C",
+    "/Game/Items/Weapons/Hammers/Stonehammer/BPI_StoneHammer.BPI_StoneHammer_C",
+    "/Game/Items/Weapons/Hammers/YuletideMetalHammer/BPI_YuletideMetalHammer.BPI_YuletideMetalHammer_C",
+    "/Game/Items/Weapons/Sabres/GrasshopperScythe/BPI_GrasshopperScythe.BPI_GrasshopperScythe_C",
+    "/Game/Items/Weapons/Sabres/LisandraWeapon1/BPI_LisandraWeapon1.BPI_LisandraWeapon1_C",
+    "/Game/Items/Weapons/Sabres/MetalScythe/BPI_MetalScythe.BPI_MetalScythe_C",
+    "/Game/Items/Weapons/Spears/ChitinSpear/BPI_ChitinSpear.BPI_ChitinSpear_C",
+    "/Game/Items/Weapons/Spears/FlintSpear/BPI_FlintSpear.BPI_FlintSpear_C",
+    "/Game/Items/Weapons/Spears/RodentSpear/BPI_RodentSpear.BPI_RodentSpear_C",
+    "/Game/Items/Weapons/Spears/StingerLance/BPI_StingerLance.BPI_StingerLance_C",
+    "/Game/Items/Weapons/Spears/StoneSpear/BPI_StoneSpear.BPI_StoneSpear_C",
+    "/Game/Items/Weapons/Swords/FangSabre/BPI_FangSabre.BPI_FangSabre_C",
+    "/Game/Items/Weapons/Swords/FlintSword/BPI_FlintSword.BPI_FlintSword_C",
+    "/Game/Items/Weapons/Swords/MantisSabre/BPI_MantisSabre.BPI_MantisSabre_C",
+    "/Game/Items/Weapons/Swords/MetalSword/BPI_MetalSword.BPI_MetalSword_C",
+    "/Game/Items/Weapons/Swords/SharpenedWood/BPI_SharpenedWood.BPI_SharpenedWood_C",
+    "/Game/Items/Weapons/Swords/YuletideMetalSword/BPI_YuletideMetalSword.BPI_YuletideMetalSword_C",
+    "/Game/Items/Weapons/Swords/YuletideWoodSword/BPI_YuletideSharpenedWood.BPI_YuletideSharpenedWood_C",
+    "/Game/Items/Weapons/TwoHandedAxes/AntGreataxe/BPI_MyrmekWeapon1.BPI_MyrmekWeapon1_C",
+    "/Game/Items/Weapons/TwoHandedAxes/PyriteGreataxe/BPI_PyriteGreataxe.BPI_PyriteGreataxe_C",
+    "/Game/Items/Weapons/TwoHandedHammers/TelsonHammer/BPI_TelsonHammer.BPI_TelsonHammer_C",
+    "/Game/Items/Weapons/TwoHandedSwords/ChampionGreatsword/BPI_ChampionGreatsword.BPI_ChampionGreatsword_C",
+    "/Game/Items/Weapons/TwoHandedSwords/PyriteGreatsword/BPI_PyriteGreatsword.BPI_PyriteGreatsword_C",
+    "/Game/Items/Yuletide/Charms/BPI_Charm_Bonniedel.BPI_Charm_Bonniedel_C",
+    "/Game/Items/Yuletide/Charms/BPI_Charm_Drustana.BPI_Charm_Drustana_C",
+    "/Game/Items/Yuletide/Charms/BPI_Charm_Elder.BPI_Charm_Elder_C",
+    "/Game/Items/Yuletide/Charms/BPI_Charm_Herne.BPI_Charm_Herne_C",
+    "/Game/Items/Yuletide/Charms/BPI_Charm_Lisandra.BPI_Charm_Lisandra_C",
+    "/Game/Items/Yuletide/Charms/BPI_Charm_Myrmek.BPI_Charm_Myrmek_C",
+)
+
+# Everything else the running game has reported that isn't in the list above: eggs
+# being incubated, internal base classes, test items and a few odd names. Real names,
+# but several are not meant to be held in an inventory (see item_internal).
+EXTRA_ITEMS = (
+    "/Game/Items/ArmorSets/Common/BPI_BaseClothing_HelmetWithHead.BPI_BaseClothing_HelmetWithHead_C",
+    "/Game/Items/Consumables/Uncooked/CupLichen/BPI_CupLichen_pick-up.BPI_CupLichen_pick-up_C",
+    "/Game/Items/Deployable/BPI_Deployable_Base.BPI_Deployable_Base_C",
+    "/Game/Items/Deployable/DeployableTest/BPI_DeployableTest.BPI_DeployableTest_C",
+    "/Game/Items/Gear/Wings/BPI_WingsBase.BPI_WingsBase_C",
+    "/Game/Items/IncubatedEggs/BPI_IncubatedEgg_Base.BPI_IncubatedEgg_Base_C",
+    "/Game/Items/IncubatedEggs/Bee/BPI_IncubatedEgg_Bee.BPI_IncubatedEgg_Bee_C",
+    "/Game/Items/IncubatedEggs/BeeDrone/BPI_IncubatedEgg_BeeDrone.BPI_IncubatedEgg_BeeDrone_C",
+    "/Game/Items/IncubatedEggs/BlackAnt_Warrior/BPI_IncubatedEgg_BlackAnt_Warrior.BPI_IncubatedEgg_BlackAnt_Warrior_C",
+    "/Game/Items/IncubatedEggs/BlackAnt_Worker/BPI_IncubatedEgg_BlackAnt_Worker.BPI_IncubatedEgg_BlackAnt_Worker_C",
+    "/Game/Items/IncubatedEggs/BlackWidow/BPI_IncubatedEgg_BlackWidow.BPI_IncubatedEgg_BlackWidow_C",
+    "/Game/Items/IncubatedEggs/BullAnt/BPI_IncubatedEgg_BullAnt.BPI_IncubatedEgg_BullAnt_C",
+    "/Game/Items/IncubatedEggs/Cockroach/BPI_IncubatedEgg_Cockroach.BPI_IncubatedEgg_Cockroach_C",
+    "/Game/Items/IncubatedEggs/ColonySpider/BPI_IncubatedEgg_ColonySpider.BPI_IncubatedEgg_ColonySpider_C",
+    "/Game/Items/IncubatedEggs/DawnAnt/BPI_IncubatedEgg_DawnAnt.BPI_IncubatedEgg_DawnAnt_C",
+    "/Game/Items/IncubatedEggs/Dragonfly/BPI_IncubatedEgg_Dragonfly.BPI_IncubatedEgg_Dragonfly_C",
+    "/Game/Items/IncubatedEggs/Dragonfly_Nocturnal/BPI_IncubatedEgg_Dragonfly_Nocturnal.BPI_IncubatedEgg_Dragonfly_Nocturnal_C",
+    "/Game/Items/IncubatedEggs/Fly/BPI_IncubatedEgg_Fly.BPI_IncubatedEgg_Fly_C",
+    "/Game/Items/IncubatedEggs/Gecko/BPI_IncubatedEgg_Gecko.BPI_IncubatedEgg_Gecko_C",
+    "/Game/Items/IncubatedEggs/Ghost/Greater/BPI_IncubatedEgg_Ghost_Greater.BPI_IncubatedEgg_Ghost_Greater_C",
+    "/Game/Items/IncubatedEggs/Ghost/Lesser/BPI_IncubatedEgg_Ghost_Lesser.BPI_IncubatedEgg_Ghost_Lesser_C",
+    "/Game/Items/IncubatedEggs/Grasshopper/BPI_IncubatedEgg_Grasshopper.BPI_IncubatedEgg_Grasshopper_C",
+    "/Game/Items/IncubatedEggs/Grasshopper_Nocturnal/BPI_IncubatedEgg_GrasshopperNocturnal.BPI_IncubatedEgg_GrasshopperNocturnal_C",
+    "/Game/Items/IncubatedEggs/GreenBeetle/BPI_IncubatedEgg_GreenBeetle.BPI_IncubatedEgg_GreenBeetle_C",
+    "/Game/Items/IncubatedEggs/HornedBeetle/BPI_IncubatedEgg_HornedBeetle.BPI_IncubatedEgg_HornedBeetle_C",
+    "/Game/Items/IncubatedEggs/Hornet/BPI_IncubatedEgg_Hornet.BPI_IncubatedEgg_Hornet_C",
+    "/Game/Items/IncubatedEggs/JumpingSpider/BPI_IncubatedEgg_JumpingSpider.BPI_IncubatedEgg_JumpingSpider_C",
+    "/Game/Items/IncubatedEggs/Ladybug_Nocturnal/BPI_IncubatedEgg_LadybugNocturnal.BPI_IncubatedEgg_LadybugNocturnal_C",
+    "/Game/Items/IncubatedEggs/Lizard/BPI_IncubatedEgg_Lizard.BPI_IncubatedEgg_Lizard_C",
+    "/Game/Items/IncubatedEggs/Lubber/BPI_IncubatedEgg_Lubber.BPI_IncubatedEgg_Lubber_C",
+    "/Game/Items/IncubatedEggs/Mantis/BPI_IncubatedEgg_Mantis.BPI_IncubatedEgg_Mantis_C",
+    "/Game/Items/IncubatedEggs/Mosquito/BPI_IncubatedEgg_Mosquito.BPI_IncubatedEgg_Mosquito_C",
+    "/Game/Items/IncubatedEggs/Mouse/BPI_IncubatedEgg_MouseInfant.BPI_IncubatedEgg_MouseInfant_C",
+    "/Game/Items/IncubatedEggs/Sawyer/BPI_IncubatedEgg_Sawyer.BPI_IncubatedEgg_Sawyer_C",
+    "/Game/Items/IncubatedEggs/Scorpion/BPI_IncubatedEgg_Scorpion.BPI_IncubatedEgg_Scorpion_C",
+    "/Game/Items/IncubatedEggs/Snake/BPI_IncubatedEgg_Snake.BPI_IncubatedEgg_Snake_C",
+    "/Game/Items/IncubatedEggs/Spider_Nocturnal/BPI_IncubatedEgg_Spider_Nocturnal.BPI_IncubatedEgg_Spider_Nocturnal_C",
+    "/Game/Items/IncubatedEggs/StagBeetle/BPI_IncubatedEgg_StagBeetle.BPI_IncubatedEgg_StagBeetle_C",
+    "/Game/Items/IncubatedEggs/Stinkbug/BPI_IncubatedEgg_Stinkbug.BPI_IncubatedEgg_Stinkbug_C",
+    "/Game/Items/IncubatedEggs/Tarantula/BPI_IncubatedEgg_Tarantula.BPI_IncubatedEgg_Tarantula_C",
+    "/Game/Items/IncubatedEggs/TarantulaHawkWasp/BPI_IncubatedEgg_TarantulaHawkWasp.BPI_IncubatedEgg_TarantulaHawkWasp_C",
+    "/Game/Items/IncubatedEggs/Wasp/BPI_IncubatedEgg_Wasp.BPI_IncubatedEgg_Wasp_C",
+    "/Game/Items/IncubatedEggs/Waterbug/BPI_IncubatedEgg_Waterbug.BPI_IncubatedEgg_Waterbug_C",
+    "/Game/Items/IncubatedEggs/WolfSpider/BPI_IncubatedEgg_WolfSpider.BPI_IncubatedEgg_WolfSpider_C",
+    "/Game/Items/Projectiles/Common/BPI_Projectile_Base.BPI_Projectile_Base_C",
+    "/Game/Items/RangedWeapons/BPI_Ranged_Base.BPI_Ranged_Base_C",
+    "/Game/Items/RangedWeapons/Bow/BPI_Base_Bow.BPI_Base_Bow_C",
+    "/Game/Items/RangedWeapons/Grenade/BPI_Grenade_Base.BPI_Grenade_Base_C",
+    "/Game/Items/Resources/Eggs/BPI_Egg_Base.BPI_Egg_Base_C",
+    "/Game/Items/Staffs/BPI_Staff_Base.BPI_Staff_Base_C",
+    "/Game/Items/Tools/GrapplingHook/BPI_GrapplingHook_Base.BPI_GrapplingHook_Base_C",
+    "/Game/Items/Weapons/BPI_MeleeWeapon_Base.BPI_MeleeWeapon_Base_C",
+    "/Game/Items/Weapons/Hammers/Common/BPI_MW_HammerBase.BPI_MW_HammerBase_C",
+    "/Game/Items/Weapons/Spears/BPI_Spear_Base.BPI_Spear_Base_C",
+)
+
+
+def valid_item_path(cls):
+    return bool(ITEM_PATH_RE.match(cls or ""))
+
+
+def item_category(cls):
+    return _split_words(cls.split("/")[3]) if cls.count("/") >= 4 else ""
+
+
+def item_label(cls):
+    base = cls.rsplit(".", 1)[-1]
+    base = re.sub(r"^BPI_|_C$", "", base)
+    base = re.sub(r"^Con_", "", base).replace("_", " ").replace("-", " ")
+    return _split_words(base)
+
+
+def item_internal(cls):
+    """True for items that are internal to the game (abstract base classes, test
+    items, eggs being incubated): listed, but not meant to sit in an inventory."""
+    return bool(ITEM_INTERNAL_RE.search(cls or ""))
+
+
+def item_stackable(cls):
+    return cls.split("/")[3] in STACK_FOLDERS if cls.count("/") >= 4 else False
+
+
+def items_in_save(text):
+    """Item types mentioned anywhere in a save."""
+    return {m.group(1) for m in ITEM_IN_TEXT_RE.finditer(text)}
+
+
+def item_choices(extra=None):
+    """[(label, category, class path)] for every item type we can add."""
+    known = set(KNOWN_ITEMS) | set(EXTRA_ITEMS) | set(extra or [])
+    return sorted(((item_label(c) + ("  (internal)" if item_internal(c) else ""),
+                    item_category(c), c) for c in known),
+                  key=lambda x: (x[0].lower(), x[2]))
+
+
+def _inv_span(text):
+    marker = '"PlayerInventory":'
+    if text.count(marker) != 1:
+        raise SystemExit("Couldn't find your inventory in this save.")
+    vs = text.index(marker) + len(marker)
+    m = _abs_members(text, vs, _skip_value(text, vs))
+    if "InventoryItems" not in m:
+        raise SystemExit("Couldn't find your inventory in this save.")
+    return m["InventoryItems"]
+
+
+def inventory_count(text):
+    a, b = _inv_span(text)
+    return len(_array_elems(text[a:b]))
+
+
+def _member_removal(text, a, b, key):
+    """Absolute (start, end) to cut so member `key` of object text[a:b] disappears."""
+    ms = _members(text[a:b])
+    for n, (k, ks, vs, ve) in enumerate(ms):
+        if k != key:
+            continue
+        if n > 0:
+            return a + ms[n - 1][3], a + ve
+        if len(ms) > 1:
+            return a + ks, a + ms[1][1]
+        return a + ks, a + ve
+    return None
+
+
+def _element_removal(text, a, b, pred):
+    """Absolute (start, end) to cut so the first array element matching pred goes."""
+    els = _array_elems(text[a:b])
+    for n, (ea, eb) in enumerate(els):
+        if not pred(json.loads(text[a + ea:a + eb])):
+            continue
+        if n > 0:
+            return a + els[n - 1][1], a + eb
+        if len(els) > 1:
+            return a + ea, a + els[1][0]
+        return a + ea, a + eb
+    return None
+
+
+def _slot_list_span(text):
+    """The inventory's slot list: [{"Id": item id, "Idx": slot number}, ...].
+
+    It lives in the inventory's own data record (in the top-level "Serialize"
+    object) and mirrors the plain item list under "PlayerInventory". An item that
+    is missing from it has no slot, and the game does not show it.
+    """
+    inv_id = str(json.loads(text)["Preserialize"]["PlayerInventory"]["Id"])
+    sa, sb = _abs_members(text, 0, len(text))["Serialize"]
+    rec = _abs_members(text, sa, sb).get(inv_id)
+    if not rec:
+        return None
+    return _abs_members(text, *rec).get("InventoryItems")
+
+
+def _array_insert(text, a, b, pos, piece):
+    """Insert piece as element number pos of the JSON array text[a:b]."""
+    els = _array_elems(text[a:b])
+    if not els:
+        return text[:a + 1] + piece + text[a + 1:]
+    if pos >= len(els):
+        at = a + els[-1][1]
+        return text[:at] + "," + piece + text[at:]
+    at = a + els[pos][0]
+    return text[:at] + piece + "," + text[at:]
+
+
+def add_item(text, cls, quantity=1):
+    """Put a new item in the first free inventory slot.
+    Returns (new_text, item_id, notes)."""
+    cls = (cls or "").strip()
+    if not valid_item_path(cls):
+        raise SystemExit("That doesn't look like an item's internal name. It should "
+                         "look like /Game/Items/Resources/BPI_Wood.BPI_Wood_C")
+    q = _whole(quantity, "Quantity")
+    if q < 1:
+        raise SystemExit("Quantity must be at least 1.")
+    if q > 1 and not item_stackable(cls):
+        raise SystemExit("This item doesn't stack, so the quantity must be 1.")
+    notes = []
+    if q > MAX_STACK:
+        q = MAX_STACK
+        notes.append(f"One slot holds at most {MAX_STACK}, so the quantity was set to "
+                     f"{MAX_STACK}.")
+    a, b = _inv_span(text)
+    used = len(_array_elems(text[a:b]))
+    if used >= INVENTORY_SLOTS:
+        raise SystemExit(f"Your inventory is full ({used} of {INVENTORY_SLOTS} slots "
+                         "used). Delete an item first.")
+    sl = _slot_list_span(text)
+    slots = json.loads(text[sl[0]:sl[1]]) if sl else []
+    taken = {e["Idx"] for e in slots}
+    free = [i for i in range(INVENTORY_SLOTS) if i not in taken]
+    if sl and not free:
+        raise SystemExit(f"Your inventory is full ({len(taken)} of {INVENTORY_SLOTS} "
+                         "slots used). Delete an item first.")
+    idx = free[0] if sl else used
+    pos = sum(1 for e in slots if e["Idx"] < idx) if sl else used
+    (new_id,) = _next_ids(text, 1)
+
+    # 1. the item's record (it lives later in the file than both lists)
+    sa, sb = _abs_members(text, 0, len(text))["Serialize"]
+    rec = {"Quantity": q} if q > 1 else {}
+    piece = json.dumps({str(new_id): rec}, separators=(",", ":"))[1:-1]
+    text = text[:sb - 1] + ("" if text[sa:sb] == "{}" else ",") + piece + text[sb - 1:]
+    # 2. its slot number
+    if sl:
+        sl = _slot_list_span(text)
+        slot_piece = json.dumps({"Id": new_id, "Idx": idx}, separators=(",", ":"))
+        text = _array_insert(text, sl[0], sl[1], pos, slot_piece)
+    # 3. the item itself, in the same position in the plain list
+    a, b = _inv_span(text)
+    entry = json.dumps({"Class": cls, "Id": new_id}, separators=(",", ":"))
+    text = _array_insert(text, a, b, pos, entry)
+    return text, new_id, notes
+
+
+def delete_item(text, item_id):
+    """Remove an inventory item, its record, its slot, and any hotbar slot using it."""
+    iid = str(item_id)
+    row = next((r for r in items(text) if r["id"] == iid), None)
+    if row is None:
+        raise SystemExit("That item wasn't found.")
+    if row["where"] != "inventory":
+        raise SystemExit("Equipped items can't be deleted here. Unequip it in the "
+                         "game first.")
+    root = _abs_members(text, 0, len(text))
+    # 1. hotbar slots that point at this item
+    hid = json.loads(text[root["Preserialize"][0]:root["Preserialize"][1]]).get(
+        "Hotbar", {}).get("Id")
+    while hid is not None:
+        root = _abs_members(text, 0, len(text))
+        sa, sb = root["Serialize"]
+        rec = _abs_members(text, sa, sb).get(str(hid))
+        arr = _abs_members(text, *rec).get("HotbarEntries") if rec else None
+        cut = _element_removal(text, arr[0], arr[1],
+                               lambda e: str(e.get("Id")) == iid) if arr else None
+        if not cut:
+            break
+        text = text[:cut[0]] + text[cut[1]:]
+    # 2. its slot number (the other items keep their slots, leaving a gap)
+    sl = _slot_list_span(text)
+    if sl:
+        cut = _element_removal(text, sl[0], sl[1], lambda e: str(e.get("Id")) == iid)
+        if cut:
+            text = text[:cut[0]] + text[cut[1]:]
+    # 3. the item's own record in Serialize
+    sa, sb = _abs_members(text, 0, len(text))["Serialize"]
+    cut = _member_removal(text, sa, sb, iid)
+    if cut:
+        text = text[:cut[0]] + text[cut[1]:]
+    # 4. the plain inventory entry
+    a, b = _inv_span(text)
+    cut = _element_removal(text, a, b, lambda e: str(e.get("Id")) == iid)
+    text = text[:cut[0]] + text[cut[1]:]
+    return text
+
+
+# --------------------------------------------------------------------- main
+def cmd_show(kind, text):
+    j = json.loads(text)
+    print(f"{kind}   game {j.get('GameVersion')}   saved {j.get('TimeSaved')}")
+    if kind != "SMALLAND_PLAYER":
+        print("World:", j.get("WorldName"),
+              f"({len(j['Serialize'])} saved objects)")
+        print("No edit commands for world files yet; use export/import for "
+              "manual JSON edits.")
+        return
+    print("Player:", j.get("PlayerName"))
+    S = j["Serialize"]
+    for v in S.values():
+        if isinstance(v, dict) and "Level" in v and "Attributes" in v:
+            a = v["Attributes"]
+            print(f"Level {v['Level']}  XP {v['XP']}  " + "  ".join(
+                f"{k.split('_')[-1][:3]} {x}" for k, x in a.items()))
+    for v in j["PlayerCharacter"]["Serialize"].values():
+        print(f"Health {v.get('Health')}  Energy {v.get('Energy')}  "
+              f"Food {v.get('Food')}")
+    print(f"\n{'ID':>8}  {'ITEM':32} {'WHERE':9} VALUE")
+    for r in items(text):
+        val = (f"x{r['qty']}" if r["qty"] is not None else
+               f"durability {r['dur']}" if r["dur"] is not None else "")
+        print(f"{r['id']:>8}  {r['name']:32} {r['where']:9} {val}")
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Smalland save editor")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    for name, args in [("show", ["file"]), ("set", ["file", "stat", "value"]),
+                       ("qty", ["file", "item", "value"]),
+                       ("dur", ["file", "item", "value"]),
+                       ("encampment", ["file"]), ("companions", ["file"]),
+                       ("revive", ["file", "creature"]), ("delcompanion", ["file", "creature"]),
+                       ("dupcompanion", ["file", "creature"]),
+                       ("setcolor", ["file", "creature"]),
+                       ("addtrait", ["file", "creature", "trait"]),
+                       ("deltrait", ["file", "creature", "trait"]),
+                       ("add", ["file", "species"]),
+                       ("additem", ["file", "item"]), ("delitem", ["file", "item"]),
+                       ("export", ["file", "json"]),
+                       ("import", ["file", "json"])]:
+        p = sub.add_parser(name)
+        for a in args:
+            p.add_argument(a)
+        if name in ("set", "qty", "dur", "import", "encampment", "revive", "delcompanion",
+                    "dupcompanion", "setcolor", "addtrait", "deltrait", "add",
+                    "additem",
+                    "delitem"):
+            p.add_argument("-o", "--output")
+        if name == "setcolor":
+            p.add_argument("colors", nargs="+", metavar="COLOR",
+                           help="three colors like #CD5129 #FF8566 #FFA891, or 'default'")
+        if name == "additem":
+            p.add_argument("--qty", default="1")
+        if name == "add":
+            p.add_argument("--level", default="1")
+            p.add_argument("--name", default="", help="nickname")
+            p.add_argument("--to", choices=["party", "stable"], default=None)
+            p.add_argument("--color", choices=sorted(CREATURE_COLORS), default=None,
+                           help="gecko only: rust")
+        if name in ("qty", "dur"):
+            p.add_argument("--first", action="store_true",
+                           help="only change the first matching stack")
+    a = ap.parse_args()
+
+    kind, text = load(a.file)
+    out = getattr(a, "output", None) or a.file
+
+    if a.cmd == "show":
+        return cmd_show(kind, text)
+    if a.cmd == "companions":
+        for c in list_companions(text):
+            state = "DOWN" if c["down"] else "ok"
+            print(f'{c["id"]:>8}  {c["label"]:34} Lv {c["level"]}  {c["origin"]:4} '
+                  f'HP {c["health"]}  bond {c["bond"]}  res {c["resilience"]}  [{state}]')
+        return
+    if a.cmd == "additem":
+        if a.item.startswith("/Game/"):
+            cls = a.item
+        else:
+            hit = [c for c in item_choices(items_in_save(text))
+                   if a.item.lower() == c[0].lower()] or \
+                  [c for c in item_choices(items_in_save(text))
+                   if a.item.lower() in c[0].lower()]
+            if len(hit) != 1:
+                raise SystemExit("Item must match exactly one known item (%d matched). "
+                                 "Or give a full /Game/Items/... name." % len(hit))
+            cls = hit[0][2]
+        text, new_id, notes = add_item(text, cls, a.qty)
+        write(a.file, kind, text, out, a.file)
+        return print(f"Added {item_label(cls)} (id {new_id}), "
+                     f"{inventory_count(text)}/{INVENTORY_SLOTS} slots used. "
+                     + " ".join(notes) + f" Saved to {out}")
+    if a.cmd == "delitem":
+        rows = items(text)
+        hit = [r for r in rows if r["id"] == a.item] or \
+              [r for r in rows if r["name"].lower() == a.item.lower() and r["where"] == "inventory"]
+        if len(hit) != 1:
+            raise SystemExit("Item matched %d entries. Use 'show' and pass the item's id." % len(hit))
+        text = delete_item(text, hit[0]["id"])
+        write(a.file, kind, text, out, a.file)
+        return print(f"Deleted {hit[0]['name']} (id {hit[0]['id']}), "
+                     f"{inventory_count(text)}/{INVENTORY_SLOTS} slots used. Saved to {out}")
+    if a.cmd == "add":
+        choices = species_choices(species_in_save(text))
+        if a.species.startswith("/Game/"):
+            hit = [(a.species.rsplit("/", 1)[-1], a.species, None)]
+        else:
+            hit = [c for c in choices if a.species.lower() in c[0].lower()]
+        if len(hit) != 1:
+            raise SystemExit("Species must match exactly one of: " +
+                             ", ".join(c[0] for c in choices) +
+                             " (or give a full /Game/Pawns/... name)")
+        text, where, notes = add_companion(text, hit[0][1], a.level, a.name,
+                                           hit[0][2], a.to, a.color)
+        write(a.file, kind, text, out, a.file)
+        return print(f"{hit[0][0]}: " + " ".join(notes) + f"  Saved to {out}")
+    if a.cmd == "revive":
+        hits = [c for c in list_companions(text)
+                if c["id"] == a.creature or a.creature.lower() in c["name"].lower()]
+        if len(hits) != 1:
+            raise SystemExit("Name or id matched %d companions. Use 'companions' to "
+                             "see the list." % len(hits))
+        text = revive_companion(text, hits[0]["id"])
+        write(a.file, kind, text, out, a.file)
+        return print(f'Revived {hits[0]["name"]}; saved to {out}')
+    if a.cmd in ("addtrait", "deltrait"):
+        hits = [c for c in list_companions(text)
+                if c["id"] == a.creature or a.creature.lower() in c["name"].lower()
+                or a.creature.lower() in c["nickname"].lower()]
+        if len(hits) != 1:
+            raise SystemExit("Name or id matched %d companions. Use 'companions' to "
+                             "see the list." % len(hits))
+        tp = resolve_trait(a.trait, traits_in_save(text))
+        text = (add_trait if a.cmd == "addtrait" else remove_trait)(text, hits[0]["id"], tp)
+        write(a.file, kind, text, out, a.file)
+        return print(f'{hits[0]["label"]}: ' + ("added " if a.cmd == "addtrait"
+                     else "removed ") + f"{pretty_trait(tp)}; saved to {out}")
+    if a.cmd == "setcolor":
+        hits = [c for c in list_companions(text)
+                if c["id"] == a.creature or a.creature.lower() in c["name"].lower()
+                or a.creature.lower() in c["nickname"].lower()]
+        if len(hits) != 1:
+            raise SystemExit("Name or id matched %d companions. Use 'companions' to "
+                             "see the list." % len(hits))
+        cols = None if a.colors == ["default"] else colors_from_hex(a.colors)
+        text = set_creature_color(text, hits[0]["id"], cols)
+        write(a.file, kind, text, out, a.file)
+        return print(f'{hits[0]["label"]}: colors ' +
+                     ("reset to default" if cols is None else "set") + f"; saved to {out}")
+    if a.cmd == "dupcompanion":
+        hits = [c for c in list_companions(text)
+                if c["id"] == a.creature or a.creature.lower() in c["name"].lower()
+                or a.creature.lower() in c["nickname"].lower()]
+        if len(hits) != 1:
+            raise SystemExit("Name or id matched %d companions. Use 'companions' to "
+                             "see the list." % len(hits))
+        text, new_id, where, notes = duplicate_companion(text, hits[0]["id"])
+        write(a.file, kind, text, out, a.file)
+        return print(f'Duplicated {hits[0]["label"]} (new id {new_id}, in your {where}). '
+                     + " ".join(notes) + f"  Saved to {out}")
+    if a.cmd == "delcompanion":
+        hits = [c for c in list_companions(text)
+                if c["id"] == a.creature or a.creature.lower() in c["name"].lower()
+                or a.creature.lower() in c["nickname"].lower()]
+        if len(hits) != 1:
+            raise SystemExit("Name or id matched %d companions. Use 'companions' to "
+                             "see the list." % len(hits))
+        text = delete_companion(text, hits[0]["id"])
+        write(a.file, kind, text, out, a.file)
+        return print(f'Deleted {hits[0]["label"]}; saved to {out}')
+    if a.cmd == "encampment":
+        text = send_to_encampment(text)
+        write(a.file, kind, text, out, a.file)
+        return print("Position set so the game relocates you to your encampment "
+                     f"on load. Saved to {out}")
+    if a.cmd == "export":
+        open(a.json, "w", encoding="utf-8").write(
+            json.dumps(json.loads(text), indent=1, ensure_ascii=False))
+        return print(f"Exported to {a.json}")
+    if a.cmd == "import":
+        new = json.dumps(json.load(open(a.json, encoding="utf-8")),
+                         separators=(",", ":"), ensure_ascii=False)
+        write(a.file, kind, new, out, a.file)
+        return print(f"Imported {a.json} -> {out}")
+
+    if a.cmd == "set":
+        text, old = set_stat(text, a.stat, a.value)
+        print(f"{a.stat}: {old} -> {a.value}")
+    else:
+        field, as_int = ("Quantity", True) if a.cmd == "qty" else ("Durability", False)
+        rows = pick(items(text), a.item, "qty" if a.cmd == "qty" else "dur")
+        if len({r["name"] for r in rows}) > 1 and a.item.lower() != "all":
+            print("That matches several different items, so be more specific "
+                  "(or use an Id):")
+            for r in rows:
+                print(f"  {r['id']:>8}  {r['name']}")
+            sys.exit(1)
+        if a.first:
+            rows = rows[:1]
+        for r in rows:
+            text, old = set_item_field(text, r["id"], field, a.value, as_int)
+            new = a.value
+            if field == "Quantity":
+                new, capped = cap_quantity(a.value)
+                if capped:
+                    new = f"{new} (one slot holds at most {MAX_STACK})"
+            print(f"{r['name']} ({r['id']}): {old} -> {new}")
+
+    write(a.file, kind, text, out, a.file)
+    print("Saved to", out)
+
+
+if __name__ == "__main__":
+    main()

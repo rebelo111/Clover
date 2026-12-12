@@ -1,0 +1,12 @@
+# Never upload game saves (they contain your Steam ID and name)
+*.plr
+*.wld
+*.sav
+*.bak
+
+# Build output
+build/
+dist/
+*.spec
+__pycache__/
+*.pyc
