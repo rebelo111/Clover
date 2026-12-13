@@ -11,12 +11,14 @@ Clover is a save editor for **Smalland: Survive the Wilds**. It opens a characte
 - **Companions:** edit stats and points, revive, add (52 creature types), duplicate, delete.
 - **Traits:** add or remove up to 3 traits per creature from a list of 23.
 - **Colors:** edit a creature's three colors, Rust gecko preset (geckos only), save your own presets.
+- **World (.wld):** change the season, weather and time of day, erase every item lying on the ground, and bring back harvested resources (plants, flint, berries). See the notes below.
 - **Undo / Redo** for every change (Ctrl+Z / Ctrl+Y, up to 100 steps).
 - Learns new creatures, items and traits from any save you open.
 
 ## Notes and limits
 
-- Only character `.plr` saves are supported, not world `.wld` files.
+- Character `.plr` saves and world `.wld` saves can be opened. World edits are limited to the World tab: season, weather, time of day, dropped items and resources. Hives, buildings, containers and story progress cannot be edited.
+- World edits were never tested in game. All four seasons and 17 weather types (sunny, cloudy, overcast with light/mid/high precipitation, extreme events) use the game's real names, taken from the SmallandNameDumper F7 dump. Setting Summer was tested in game; how each weather looks was not. Unknown weather names are replaced by sunny weather. The time-of-day clock needs a day length and a start hour the save does not contain: set the day length, then use Calibrate with the clock you saw when you saved.
 - Creatures marked *(untested)* or *(guessed name)* may not work in game. Test on a backup.
 - Character points per level (3) is an estimate. Creature points per level (2) was confirmed in game.
 - Made with saves from game version 2.3.1. A game update may change the save format.
