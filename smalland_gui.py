@@ -448,6 +448,36 @@ def save_traits(lst):
         pass
 
 
+WORLD_FILE = os.path.join(os.path.expanduser("~"), ".smalland_editor_world.json")
+
+
+def load_world_settings():
+    """Day length and clock calibration, plus season/weather names seen in your worlds."""
+    d = {"day_length": se.DEFAULT_DAY_LENGTH, "start_hour": 0.0, "calibrated": False,
+         "seasons": [], "weathers": []}
+    try:
+        with open(WORLD_FILE, encoding="utf-8") as f:
+            raw = json.load(f)
+        if float(raw.get("day_length", 0)) > 0:
+            d["day_length"] = float(raw["day_length"])
+        d["start_hour"] = float(raw.get("start_hour", 0.0)) % 24
+        d["calibrated"] = bool(raw.get("calibrated", False))
+        for k in ("seasons", "weathers"):
+            d[k] = [x for x in raw.get(k, [])
+                    if isinstance(x, str) and se.ASSET_PATH_RE.match(x)]
+    except Exception:
+        pass
+    return d
+
+
+def save_world_settings(d):
+    try:
+        with open(WORLD_FILE, "w", encoding="utf-8") as f:
+            json.dump(d, f, indent=1)
+    except OSError:
+        pass
+
+
 ITEMS_FILE = os.path.join(os.path.expanduser("~"), ".smalland_editor_items.json")
 
 
@@ -522,6 +552,8 @@ class App(tk.Tk):
         self.learned_items = load_items()
         self.learned_traits = load_traits()
         self.color_presets = load_color_presets()
+        self.world_settings = load_world_settings()
+        self.world_base = None
         self.build_ui()
         self.protocol("WM_DELETE_WINDOW", self.on_close)
 
@@ -622,7 +654,8 @@ class App(tk.Tk):
         self.file_lbl.pack(side="left", padx=12)
 
         # status bar first so it always stays visible at the bottom
-        self.status = tk.StringVar(value="Open a .plr character save to begin.")
+        self.status = tk.StringVar(
+            value="Open a .plr character save or a .wld world save to begin.")
         self.status.trace_add("write", self.status_written)
         ttk.Label(self, textvariable=self.status, relief="sunken", anchor="w",
                   padding=4).pack(fill="x", side="bottom")
@@ -633,8 +666,12 @@ class App(tk.Tk):
         comp_tab = ttk.Frame(self.nb, padding=4)
         self.nb.add(char_tab, text="Character")
         self.nb.add(comp_tab, text="Companions")
+        world_tab = ttk.Frame(self.nb, padding=4)
+        self.nb.add(world_tab, text="World")
         self.build_character_tab(char_tab)
         self.build_companion_tab(comp_tab)
+        self.build_world_tab(world_tab)
+        self.show_tabs(False)
 
     def build_character_tab(self, tab):
         stats = ttk.LabelFrame(tab, text="Character", padding=8)
@@ -907,6 +944,8 @@ class App(tk.Tk):
         self.save_as_btn.configure(state=ok)
 
     def refresh(self):
+        if self.kind == se.WORLD_KIND:
+            return self.refresh_world()
         stats = read_stats(self.text)
         self.shown = {}
         for _, key in STATS:
@@ -990,6 +1029,17 @@ class App(tk.Tk):
         new_i = [i for i in items
                  if i not in se.KNOWN_ITEMS and i not in se.EXTRA_ITEMS
                  and i not in self.learned_items]
+        seas, weas = se.world_names_from_text(text)
+        new_s = sorted(p for p in seas if p not in
+                       {c[1] for c in se.season_choices(self.world_settings["seasons"]) if c[2]})
+        new_w = sorted(p for p in weas if p not in
+                       {c[1] for c in se.weather_choices(self.world_settings["weathers"]) if c[2]})
+        if new_s or new_w:
+            self.world_settings["seasons"] = sorted(set(self.world_settings["seasons"]) | set(new_s))
+            self.world_settings["weathers"] = sorted(set(self.world_settings["weathers"]) | set(new_w))
+            save_world_settings(self.world_settings)
+            if self.kind == se.WORLD_KIND and self.text is not None:
+                self.refresh_world()
         for c in new_c:
             self.learned[c] = dict(se.CUSTOM_INFO, imported=True)
         if new_c:
@@ -998,14 +1048,19 @@ class App(tk.Tk):
             self.learned_items = sorted(set(self.learned_items) | set(new_i))
             save_items(self.learned_items)
         found = f"{len(creatures)} creature and {len(items)} item names"
+        wnote = (f"\n\nNew seasons: {len(new_s)}\nNew weathers: {len(new_w)}"
+                 if (seas or weas) else "")
         self.status.set(f"Imported names: found {found}; {len(new_c)} new creatures, "
-                        f"{len(new_i)} new items.")
+                        f"{len(new_i)} new items"
+                        + (f", {len(new_s)} seasons, {len(new_w)} weathers" if (seas or weas) else "")
+                        + ".")
         messagebox.showinfo(
             "Names imported",
             f"Found {found} in that file.\n\nNew creatures: {len(new_c)}\nNew items: "
-            f"{len(new_i)}\n\nThey now appear in the Add Companion and Add Item lists. "
-            "These are real names from the game, but how each creature is saved is "
-            "assumed until you open a save that contains one.")
+            f"{len(new_i)}{wnote}\n\nThey now appear in the Add Companion and Add Item lists "
+            "(and the World tab for seasons and weather). These are real names from the "
+            "game, but how each creature is saved is assumed until you open a save that "
+            "contains one.")
 
     def run(self, fn):
         """Run an edit, turning the editor's error exits into dialogs."""
@@ -1041,23 +1096,24 @@ class App(tk.Tk):
             return
         self.path, self.kind = path, kind
         self.load_text(text)
-        if kind != "SMALLAND_PLAYER":
-            self.tree.delete(*self.tree.get_children())
-            for e in self.entries.values():
-                e.delete(0, "end")
-            self.comps = []
-            self.slots_var.set("")
-            self.ctree.delete(*self.ctree.get_children())
-            self.fill_comp_form(None)
-            self.set_enabled(False)
-            self.mark(False)
-            self.save_btn.configure(state="disabled")
-            self.save_as_btn.configure(state="disabled")
-            self.status.set("That's a world file. Only character (.plr) files "
-                            "can be edited here.")
-            messagebox.showinfo("World file", "World (.wld) files can't be edited "
-                                "in this tool yet. Open your .plr file instead.")
+        if kind not in ("SMALLAND_PLAYER", se.WORLD_KIND):
+            self.clear_player_ui()
+            self.set_world_enabled(False)
+            self.status.set("That file type isn't supported.")
+            messagebox.showinfo("Unknown file", "This save type isn't supported.")
             return
+        if kind == se.WORLD_KIND:
+            self.clear_player_ui()
+            self.world_base = text
+            self.learn_world(text)
+            self.show_tabs(True)
+            self.set_world_enabled(True)
+            self.refresh_world()
+            self.mark(False)
+            self.status.set(f"Opened world {path}")
+            return
+        self.set_world_enabled(False)
+        self.show_tabs(False)
         self.learn(text)
         self.refresh()
         self.set_enabled(True)
@@ -1080,9 +1136,12 @@ class App(tk.Tk):
         self.status.set(msg)
 
     def save_as(self):
+        world = self.kind == se.WORLD_KIND
         out = filedialog.asksaveasfilename(
-            defaultextension=".plr", initialfile=os.path.basename(self.path),
-            filetypes=[("Smalland character", "*.plr"), ("All files", "*.*")])
+            defaultextension=".wld" if world else ".plr",
+            initialfile=os.path.basename(self.path),
+            filetypes=[("Smalland world", "*.wld") if world
+                       else ("Smalland character", "*.plr"), ("All files", "*.*")])
         if out:
             self.save(out)
 
@@ -1887,6 +1946,310 @@ class App(tk.Tk):
         self.mark(True)
         self.status.set(f"Revived {comp['name']}: health restored, resilience set to 0, "
                         "down flag cleared  (press Save to write the file)")
+
+    # ----- world tab
+    def clear_player_ui(self):
+        """Empty the character and companion tabs (a world file is open, or nothing is)."""
+        self.tree.delete(*self.tree.get_children())
+        for e in self.entries.values():
+            e.delete(0, "end")
+        self.comps = []
+        self.slots_var.set("")
+        self.ctree.delete(*self.ctree.get_children())
+        self.fill_comp_form(None)
+        self.set_enabled(False)
+        self.mark(False)
+        self.save_btn.configure(state="disabled")
+        self.save_as_btn.configure(state="disabled")
+
+    def show_tabs(self, world):
+        try:
+            for i, on in ((0, not world), (1, not world), (2, world)):
+                self.nb.tab(i, state="normal" if on else "disabled")
+            self.nb.select(2 if world else 0)
+        except Exception:
+            pass
+
+    def build_world_tab(self, tab):
+        box = ttk.LabelFrame(tab, text="World", padding=8)
+        box.pack(fill="x")
+        self.w_info = tk.StringVar(value="Open a .wld world save to use this tab.")
+        ttk.Label(box, textvariable=self.w_info, justify="left").pack(anchor="w")
+
+        env = ttk.LabelFrame(tab, text="Season, weather and time of day", padding=8)
+        env.pack(fill="x", pady=(8, 0))
+        ttk.Label(env, text="Season").grid(row=0, column=0, sticky="w", pady=3)
+        self.w_season = ttk.Combobox(env, state="readonly", width=26, values=[])
+        self.w_season.grid(row=0, column=1, sticky="w", padx=6)
+        self.w_season_btn = ttk.Button(env, text="Set season", command=self.apply_season)
+        self.w_season_btn.grid(row=0, column=2, sticky="w")
+
+        ttk.Label(env, text="Weather").grid(row=1, column=0, sticky="w", pady=3)
+        self.w_weather = ttk.Combobox(env, width=26, values=[])
+        self.w_weather.grid(row=1, column=1, sticky="w", padx=6)
+        wl = ttk.Frame(env)
+        wl.grid(row=1, column=2, sticky="w")
+        self.w_weather_btn = ttk.Button(wl, text="Set weather", command=self.apply_weather)
+        self.w_weather_btn.pack(side="left")
+        ttk.Label(wl, text="  for").pack(side="left")
+        self.w_minutes = ttk.Entry(wl, width=5)
+        self.w_minutes.pack(side="left", padx=3)
+        self.w_minutes.insert(0, "20")
+        ttk.Label(wl, text="minutes").pack(side="left")
+
+        ttk.Label(env, text="Time of day").grid(row=2, column=0, sticky="w", pady=3)
+        self.w_time = ttk.Entry(env, width=10)
+        self.w_time.grid(row=2, column=1, sticky="w", padx=6)
+        self.w_time_btn = ttk.Button(env, text="Set time (HH:MM)", command=self.apply_time)
+        self.w_time_btn.grid(row=2, column=2, sticky="w")
+        self.w_clock_var = tk.StringVar(value="")
+        ttk.Label(env, textvariable=self.w_clock_var).grid(
+            row=3, column=0, columnspan=3, sticky="w")
+
+        cal = ttk.LabelFrame(tab, text="Clock settings (not confirmed - read this)", padding=8)
+        cal.pack(fill="x", pady=(8, 0))
+        ttk.Label(cal, justify="left", wraplength=800, text=(
+            "The save stores how long ago the current day started, not the clock hour, so "
+            "the editor needs two numbers it cannot read from the file. Day length is "
+            "guessed; set it to the seconds one full in-game day really takes. To get the "
+            "clock right, type the game clock you saw when you saved the file you just "
+            "opened, then press Calibrate.")).grid(row=0, column=0, columnspan=4, sticky="w")
+        ttk.Label(cal, text="Day length (seconds)").grid(row=1, column=0, sticky="w", pady=3)
+        self.w_daylen = ttk.Entry(cal, width=8)
+        self.w_daylen.grid(row=1, column=1, sticky="w", padx=6)
+        ttk.Label(cal, text="A day starts at (clock)").grid(row=1, column=2, sticky="e")
+        self.w_start = ttk.Entry(cal, width=8)
+        self.w_start.grid(row=1, column=3, sticky="w", padx=6)
+        ttk.Label(cal, text="Game clock when saved").grid(row=2, column=0, sticky="w")
+        self.w_clock = ttk.Entry(cal, width=8)
+        self.w_clock.grid(row=2, column=1, sticky="w", padx=6)
+        self.w_cal_btn = ttk.Button(cal, text="Calibrate", command=self.calibrate_clock)
+        self.w_cal_btn.grid(row=2, column=2, sticky="w")
+        self.w_daylen.insert(0, f"{self.world_settings['day_length']:g}")
+        self.w_start.insert(0, se.fmt_hhmm(self.world_settings["start_hour"]))
+
+        clean = ttk.LabelFrame(tab, text="Clean up", padding=8)
+        clean.pack(fill="x", pady=(8, 0))
+        self.w_drop_btn = ttk.Button(clean, text="Erase all dropped items",
+                                     command=self.erase_drops)
+        self.w_drop_btn.grid(row=0, column=0, sticky="w", pady=3)
+        ttk.Label(clean, text="Removes every item lying on the ground. Your buildings "
+                  "are not touched.").grid(row=0, column=1, sticky="w", padx=8)
+        self.w_res_btn = ttk.Button(clean, text="Refresh resources",
+                                    command=self.refresh_res)
+        self.w_res_btn.grid(row=1, column=0, sticky="w", pady=3)
+        ttk.Label(clean, text="Brings back harvested plants, flint and berries. Hives, "
+                  "doors and buildings are kept.").grid(row=1, column=1, sticky="w", padx=8)
+
+        ttk.Label(tab, justify="left", wraplength=840, foreground="#555555", text=(
+            "All four seasons and the weather names are the game's real ones (from the "
+            "SmallandNameDumper F7 dump). Summer was tested in game; what each weather "
+            "looks like was not. An unknown typed weather name is replaced by sunny "
+            "weather. Close the game and back up your world before saving. Every change can "
+            "be undone with Undo.")).pack(
+            anchor="w", pady=8)
+        self.w_buttons = [self.w_season_btn, self.w_weather_btn, self.w_time_btn,
+                          self.w_cal_btn, self.w_drop_btn, self.w_res_btn]
+        self.set_world_enabled(False)
+
+    def set_world_enabled(self, on):
+        st = "normal" if on else "disabled"
+        for b in self.w_buttons:
+            b.configure(state=st)
+        self.w_season.configure(state="readonly" if on else "disabled")
+        self.w_weather.configure(state="normal" if on else "disabled")
+        if not on:
+            self.w_info.set("Open a .wld world save to use this tab.")
+            self.w_clock_var.set("")
+
+    def learn_world(self, text):
+        """Remember season/weather names found in a world you open."""
+        w = se.world_info(text)
+        changed = False
+        for key, field, choices in (("seasons", "season", se.season_choices),
+                                    ("weathers", "weather", se.weather_choices)):
+            p = w.get(field)
+            known = {c[1] for c in choices(self.world_settings[key]) if c[2]}
+            if p and se.ASSET_PATH_RE.match(p) and p not in known:
+                self.world_settings[key].append(p)
+                changed = True
+        if changed:
+            save_world_settings(self.world_settings)
+
+    def read_daylen(self):
+        try:
+            d = float(self.w_daylen.get().strip())
+        except ValueError:
+            raise SystemExit("Day length must be a number of seconds.")
+        if d <= 0:
+            raise SystemExit("Day length must be more than 0 seconds.")
+        return d
+
+    def read_start(self):
+        return se.parse_hhmm(self.w_start.get())
+
+    def save_world_prefs(self, calibrated=None):
+        try:
+            self.world_settings["day_length"] = self.read_daylen()
+            self.world_settings["start_hour"] = self.read_start()
+        except SystemExit:
+            return
+        if calibrated is not None:
+            self.world_settings["calibrated"] = calibrated
+        save_world_settings(self.world_settings)
+
+    def refresh_world(self):
+        w = se.world_info(self.text)
+        full = [c for c in w["containers"] if c["items"]]
+        self.w_info.set(
+            f"World: {w['name']}    game {w['game']}    saved {w['saved']}\n"
+            f"Dropped items on the ground: {w['dropped']}    Buildings you placed: "
+            f"{w['built']}    Hives saved: {w['hives']}\n"
+            f"Harvested resources waiting to come back: {w['resources']}    Containers "
+            f"saved: {len(w['containers'])} ({len(full)} with items)")
+        sc = se.season_choices(self.world_settings["seasons"])
+        wc = se.weather_choices(self.world_settings["weathers"])
+        self.season_map = {lbl: p for lbl, p, _ in sc}
+        self.weather_map = {lbl: p for lbl, p, _ in wc}
+        self.w_season.configure(values=[c[0] for c in sc])
+        self.w_weather.configure(values=[c[0] for c in wc])
+        for box, table, cur in ((self.w_season, self.season_map, w["season"]),
+                                (self.w_weather, self.weather_map, w["weather"])):
+            label = next((lbl for lbl, p in table.items() if p == cur), None)
+            box.set(label or (se.pretty_world_asset(cur) if cur else ""))
+        try:
+            hour = se.time_of_day(self.text, self.read_daylen(), self.read_start())
+            self.w_clock_var.set(f"Game clock now: about {se.fmt_hhmm(hour)}"
+                                 + ("" if self.world_settings["calibrated"]
+                                    else "  (estimate, not calibrated)"))
+            self.w_time.delete(0, "end")
+            self.w_time.insert(0, se.fmt_hhmm(hour))
+        except SystemExit:
+            self.w_clock_var.set("Fix the clock settings below to see the time.")
+        self.w_drop_btn.configure(
+            text=f"Erase all dropped items ({w['dropped']})",
+            state="normal" if w["dropped"] else "disabled")
+        n = w["resources"] + w["respawning"] + w["destroyed"]
+        self.w_res_btn.configure(state="normal" if n else "disabled")
+
+    def world_edit(self, fn, message):
+        """Apply a world edit: fn(text) -> new text. Returns True if it changed anything."""
+        new = self.run(lambda: fn(self.text))
+        if new is None:
+            return False
+        if new == self.text:
+            self.status.set("Nothing to change.")
+            return False
+        self.text = new
+        self.refresh_world()
+        self.mark(True)
+        self.status.set(message + "  (press Save to write the file)")
+        return True
+
+    def _pick(self, box, table, choices_fn, extra, what):
+        typed = box.get().strip()
+        path = table.get(typed)
+        if path is None:
+            if se.ASSET_PATH_RE.match(typed):
+                path = typed
+            else:
+                raise SystemExit(f"Pick a {what} from the list, or type a full "
+                                 "/Game/... name.")
+        seen = {c[1] for c in choices_fn(extra) if c[2]}
+        return path, path in seen
+
+    def apply_season(self):
+        pick = self.run(lambda: self._pick(
+            self.w_season, self.season_map, se.season_choices,
+            self.world_settings["seasons"], "season"))
+        if pick is None:
+            return
+        path, seen = pick
+        if not seen and not messagebox.askyesno(
+                "Untested season name",
+                f"'{se.pretty_world_asset(path)}' is a guessed name: it has never been "
+                "seen in a real world save. The game may ignore it or fail to load.\n\n"
+                "Back up your world first. Continue?"):
+            return
+        self.world_edit(lambda t: se.set_season(t, path),
+                        f"Season set to {se.pretty_world_asset(path)}")
+
+    def apply_weather(self):
+        def go():
+            path, seen = self._pick(self.w_weather, self.weather_map, se.weather_choices,
+                                    self.world_settings["weathers"], "weather")
+            return path, seen, float(self.w_minutes.get().strip())
+        pick = self.run(go)
+        if pick is None:
+            return
+        path, seen, minutes = pick
+        if not seen and not messagebox.askyesno(
+                "Untested weather name",
+                f"'{se.pretty_world_asset(path)}' has never been seen in a real world save. "
+                "When a made-up weather name was tried, the game replaced it with its "
+                "default sunny weather. Use a name from the SmallandNameDumper F7 dump "
+                "(Import names) for a real one.\n\nContinue anyway?"):
+            return
+        self.world_edit(lambda t: se.set_weather(t, path, minutes),
+                        f"Weather set to {se.pretty_world_asset(path)} for "
+                        f"{minutes:g} minutes")
+
+    def apply_time(self):
+        def go():
+            return se.parse_hhmm(self.w_time.get()), self.read_daylen(), self.read_start()
+        pick = self.run(go)
+        if pick is None:
+            return
+        hour, day, start = pick
+        if self.world_edit(lambda t: se.set_time_of_day(t, hour, day, start),
+                           f"Time of day set to {se.fmt_hhmm(hour)}"):
+            self.save_world_prefs()
+
+    def calibrate_clock(self):
+        def go():
+            return se.calibrate_start_hour(self.world_base, se.parse_hhmm(self.w_clock.get()),
+                                           self.read_daylen())
+        start = self.run(go)
+        if start is None:
+            return
+        self.w_start.delete(0, "end")
+        self.w_start.insert(0, se.fmt_hhmm(start))
+        self.save_world_prefs(calibrated=True)
+        self.refresh_world()
+        self.status.set(f"Calibrated: a day starts at {se.fmt_hhmm(start)} on the game "
+                        "clock.")
+
+    def erase_drops(self):
+        n = se.world_info(self.text)["dropped"]
+        if not messagebox.askyesno(
+                "Erase dropped items",
+                f"Remove all {n} items lying on the ground?\n\nBuildings are not touched. "
+                "You can undo this before saving."):
+            return
+        counts = {}
+
+        def fn(t):
+            out, counts["n"] = se.erase_dropped(t)
+            return out
+        self.world_edit(fn, f"Erased {n} dropped items")
+
+    def refresh_res(self):
+        if not messagebox.askyesno(
+                "Refresh resources",
+                "Bring back harvested plants, flint and berries?\n\nHives, doors and "
+                "buildings are kept. This was never tested in game. You can undo this "
+                "before saving."):
+            return
+        info = {}
+
+        def fn(t):
+            out, info["c"] = se.refresh_resources(t)
+            return out
+        if self.world_edit(fn, "Resources refreshed"):
+            c = info["c"]
+            self.status.set(f"Refreshed {c['resources']} harvested resources, "
+                            f"{c['timers']} respawn timers and {c['destroyed']} pickups"
+                            "  (press Save to write the file)")
 
     def on_close(self):
         if self.confirm_discard():
