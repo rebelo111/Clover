@@ -401,7 +401,7 @@ KNOWN_SPECIES = {
     # stored in a save is ASSUMED until a save containing one is opened, which
     # replaces the assumption automatically.
     "/Game/Pawns/Animals/Lubber/BP_Lubber.BP_Lubber_C":
-        {"level_key": "NLevel", "subobject": False},
+        {"level_key": "Level", "subobject": False},     # a real bred Lubber stores "Level"
     "/Game/Pawns/Animals/Grasshopper/BP_Grasshopper.BP_Grasshopper_C":
         {"level_key": "NLevel", "subobject": False, "assumed": True},
     "/Game/Pawns/Animals/GrasshopperNocturnal/BP_GrasshopperNocturnal.BP_GrasshopperNocturnal_C":
@@ -476,6 +476,26 @@ GUESSED_CREATURES = {
     f"/Game/Pawns/Animals/{folder}/BP_{name}.BP_{name}_C":
         {"level_key": "NLevel", "subobject": False, "assumed": True, "guessed": True}
     for folder, name in _GUESSED}
+
+# Creature classes found on a real player's machine (names imported from the mod's dump or
+# read from saves they opened; those saves may have been edited with this tool, so how each
+# is stored is still ASSUMED). Real class paths, so they replace the guesses above.
+# (class path, level key as read there)
+_USER_SPECIES = (
+    ("SpiderNocturnal/BP_WolfSpider", "NLevel"), ("Stinkbug/BP_StinkBug", "NLevel"),
+    ("SpiderAlbino/BP_SpiderAlbino", "NLevel"), ("SpiderA/BP_SpiderA", "NLevel"),
+    ("SpiderB/BP_SpiderB", "NLevel"), ("Hornet/BP_Hornet", "NLevel"),
+    ("Frog/BP_Toad", "NLevel"), ("Cockroach/BP_Cockroach", "NLevel"),
+    ("StagBeetle/BP_StagBeetle", "NLevel"), ("Mosquito/BP_Mosquito", "NLevel"),
+    ("RhinoBeetle/BP_RhinoBeetle", "NLevel"),
+    ("Fly/BP_Fly", "Level"), ("BlackHornet/BP_BlackHornet", "Level"),
+    ("DragonflyNocturnal/Crystallized/Winter/BP_DragonflyNocturnalCrystallized_Winter",
+     "NLevel"),
+)
+for _p, _k in _USER_SPECIES:
+    _n = _p.rsplit("/", 1)[-1]
+    GAME_CREATURES[f"/Game/Pawns/Animals/{_p}.{_n}_C"] = {
+        "level_key": _k, "subobject": False, "assumed": True}
 
 
 def _skip_string(s, i):
@@ -2107,16 +2127,356 @@ def delete_item(text, item_id):
     return text
 
 
+# --------------------------------------------------------------------- world files
+# A world (.wld) save has a "Preserialize" part (lists of things in the world) and a
+# "Serialize" part (one record per thing, keyed by its id). Everything below edits the
+# text in place and leaves every other byte of the file untouched.
+WORLD_KIND = "SMALLAND_WORLD"
+SEASON_PREFIX = "/Game/Environment/Seasons/"
+SEASON_NAMES = ("Spring", "Summer", "Autumn", "Winter")
+SEASON_SEEN = set(SEASON_NAMES)             # all four are SLSeasonData assets in the game (F7 dump)
+WEATHER_PREFIX = "/Game/Environment/Weather/StandardWeather/"
+# Weather data assets (SLWeatherData) the game reports, from the mod's F7 dump. A made-up name
+# does NOT work: "WD_Standard_Rain" was tried and the game swapped it for Sunny_Initial.
+# (folder, asset name, label). What each one looks like in game has not been checked.
+WEATHER_ASSETS = (
+    ("StandardWeather", "WD_Standard_Sunny", "Sunny"),
+    ("StandardWeather", "WD_Standard_Sunny_Initial", "Sunny (initial)"),
+    ("StandardWeather", "WD_Standard_Cloudy", "Cloudy"),
+    ("StandardWeather", "WD_Standard_Overcast", "Overcast"),
+    ("StandardWeather", "WD_Standard_Overcast_LowPrecipitation", "Overcast, low precipitation"),
+    ("StandardWeather", "WD_Standard_Overcast_MidPrecipitation", "Overcast, mid precipitation"),
+    ("StandardWeather", "WD_Standard_Overcast_HighPrecipitation", "Overcast, high precipitation"),
+    ("StandardWeather", "WD_EadricBattleWeather", "Eadric battle weather"),
+    ("ExtremeWeather", "WD_PreHeavyPrecipitation", "Extreme: heavy precipitation (build-up)"),
+    ("ExtremeWeather", "WD_HeavyPrecipitation", "Extreme: heavy precipitation"),
+    ("ExtremeWeather", "WD_PostHeavyPrecipitation", "Extreme: heavy precipitation (after)"),
+    ("ExtremeWeather", "WD_PreFreezingWind", "Extreme: freezing wind (build-up)"),
+    ("ExtremeWeather", "WD_FreezingWind", "Extreme: freezing wind"),
+    ("ExtremeWeather", "WD_PostFreezingWind", "Extreme: freezing wind (after)"),
+    ("ExtremeWeather", "WD_PreHeatwave", "Extreme: heatwave (build-up)"),
+    ("ExtremeWeather", "WD_Heatwave", "Extreme: heatwave"),
+    ("ExtremeWeather", "WD_PostHeatwave", "Extreme: heatwave (after)"),
+)
+WEATHER_PATHS = {f"/Game/Environment/Weather/{d}/{n}.{n}": lbl for d, n, lbl in WEATHER_ASSETS}
+WEATHER_PREFIX = "/Game/Environment/Weather/StandardWeather/"
+DEFAULT_DAY_LENGTH = 1200.0                 # seconds per game day: a GUESS (see time_of_day)
+ASSET_PATH_RE = re.compile(r"^/Game/[A-Za-z0-9_/]+\.[A-Za-z0-9_]+$")
+_RESOURCE_PATH_RE = re.compile(r"\.(?:BP_PA_|BPI_)[A-Za-z0-9_]*$")
+
+
+def season_path(name):
+    return f"{SEASON_PREFIX}SD_{name}.SD_{name}"
+
+
+def weather_lookup(name):
+    """A weather asset path for a label or asset name (any case); the text itself if unknown."""
+    key = re.sub(r"[^a-z0-9]", "", name.lower())
+    for p, lbl in WEATHER_PATHS.items():
+        base = p.rsplit(".", 1)[-1]
+        if key in (re.sub(r"[^a-z0-9]", "", lbl.lower()),
+                   re.sub(r"[^a-z0-9]", "", base.lower()),
+                   re.sub(r"[^a-z0-9]", "", re.sub(r"^WD_(Standard_)?", "", base).lower())):
+            return p
+    return name
+
+
+def pretty_world_asset(path):
+    base = path.rsplit(".", 1)[-1]
+    base = re.sub(r"^(?:SD_|WD_Standard_|WD_)", "", base)
+    return _split_words(base.replace("_", " ")).strip() or path
+
+
+def world_names_from_text(text):
+    """Season and weather asset paths found in a names/asset dump: (seasons, weathers)."""
+    seasons, weathers = set(), set()
+    for m in re.finditer(r"/Game/Environment/(Seasons|Weather)/[A-Za-z0-9_/]+\.[A-Za-z0-9_]+",
+                         text):
+        p = m.group(0)
+        base = p.rsplit(".", 1)[-1]
+        if m.group(1) == "Seasons" and base.startswith("SD_"):
+            seasons.add(p)
+        elif m.group(1) == "Weather" and base.startswith("WD_"):
+            weathers.add(p)
+    return seasons, weathers
+
+
+def season_choices(extra=()):
+    """[(label, path, seen)]. 'seen' = this name has appeared in a real save."""
+    out, have, extra = [], set(), set(extra)
+    for n in SEASON_NAMES:
+        p = season_path(n)
+        ok = n in SEASON_SEEN or p in extra
+        out.append((n.replace("_", " ") if ok else n.replace("_", " ") + " (guessed name)", p, ok))
+        have.add(p)
+    for p in sorted(extra - have):
+        out.append((pretty_world_asset(p), p, True))
+    return out
+
+
+def weather_choices(extra=()):
+    out = [(lbl, p, True) for p, lbl in WEATHER_PATHS.items()]
+    for p in sorted(set(extra) - set(WEATHER_PATHS)):
+        out.append((pretty_world_asset(p), p, True))
+    return out
+
+
+def _world_parts(text):
+    """(Serialize span, Preserialize-member spans) of a world save."""
+    top = _abs_members(text, 0, len(text))
+    if "Preserialize" not in top or "Serialize" not in top:
+        raise SystemExit("This isn't a world save.")
+    pm = _abs_members(text, *top["Preserialize"])
+    if "SpawnedWorldActors" not in pm or "PersistentWorldActors" not in pm:
+        raise SystemExit("This world save has no actor lists I know how to read.")
+    return top["Serialize"], pm
+
+
+def _manager_span(text, name):
+    ser, pm = _world_parts(text)
+    if name not in pm:
+        raise SystemExit(f"This world has no {name} data.")
+    mid = str(json.loads(text[pm[name][0]:pm[name][1]])["Id"])
+    sm = _abs_members(text, *ser)
+    if mid not in sm:
+        raise SystemExit(f"This world has no saved {name} state.")
+    return sm[mid]
+
+
+def _manager(text, name):
+    a, b = _manager_span(text, name)
+    return json.loads(text[a:b])
+
+
+def _set_manager(text, name, **vals):
+    a, b = _manager_span(text, name)
+    rec = text[a:b]
+    for k, v in vals.items():
+        rec = _obj_set(rec, k, v)
+    out = text[:a] + rec + text[b:]
+    json.loads(out)
+    return out
+
+
+def _tid(o):
+    ids = {str(o["Id"])}
+    for k, v in o.items():
+        if k.startswith("Subobject") and isinstance(v, dict) and "Id" in v:
+            ids.add(str(v["Id"]))
+    return ids
+
+
+def _drop_serialize(text, ids):
+    """Remove the records of the given actor ids (and their '<id>BP'-style extras)."""
+    if not ids:
+        return text
+    ser, _pm = _world_parts(text)
+    a, b = ser
+    s = text[a:b]
+    keep = []
+    for key, ks, _vs, ve in _members(s):
+        m = re.match(r"(\d+)\D*$", key)
+        if not (m and m.group(1) in ids):
+            keep.append(s[ks:ve])
+    return text[:a] + "{" + ",".join(keep) + "}" + text[b:]
+
+
+def _filter_actor_list(text, member, drop):
+    """Remove the elements of Preserialize[member] for which drop(obj) is true.
+    Returns (text, ids removed, count)."""
+    _ser, pm = _world_parts(text)
+    a, b = pm[member]
+    arr = text[a:b]
+    kept, ids, n = [], set(), 0
+    for s0, e0 in _array_elems(arr):
+        el = arr[s0:e0]
+        o = json.loads(el)
+        if drop(o):
+            n += 1
+            ids |= _tid(o)
+        else:
+            kept.append(el)
+    if not n:
+        return text, ids, 0
+    return text[:a] + "[" + ",".join(kept) + "]" + text[b:], ids, n
+
+
+def world_info(text):
+    j = json.loads(text)
+    P, S = j["Preserialize"], j["Serialize"]
+    out = {"name": j.get("WorldName"), "game": j.get("GameVersion"),
+           "saved": j.get("TimeSaved"), "created": j.get("TimeCreated")}
+    tm = S.get(str(P.get("TimeManager", {}).get("Id")), {})
+    wm = S.get(str(P.get("WeatherManager", {}).get("Id")), {})
+    pr = S.get(str(P.get("PropManager", {}).get("Id")), {})
+    out["season"] = tm.get("ActiveSeason")
+    out["day_started"] = tm.get("WorldTimeDayStarted")
+    out["season_started"] = tm.get("WorldTimeSeasonStarted")
+    out["weather"] = wm.get("CurrentWeather")
+    out["weather_ends"] = wm.get("WorldTimeWeatherEnds")
+    spawned = P.get("SpawnedWorldActors", [])
+    out["dropped"] = sum(1 for a in spawned if str(a.get("Class", "")).startswith("/Game/Items/"))
+    out["built"] = len(spawned) - out["dropped"]
+    pers = P.get("PersistentWorldActors", [])
+    out["resources"] = sum(1 for a in pers if _RESOURCE_PATH_RE.search(a.get("Path", "")))
+    out["respawning"] = sum(1 for x in pr.get("RespawningInstances", [])
+                            if _RESOURCE_PATH_RE.search(x.get("Path", "")))
+    out["destroyed"] = sum(1 for x in pr.get("ActorPathsForLoadDestruction", [])
+                           if _RESOURCE_PATH_RE.search(x))
+    out["hives"] = sum(1 for a in pers if ".BP_AnimalHive_" in a.get("Path", ""))
+    out["containers"] = world_containers(text)
+    return out
+
+
+def world_containers(text):
+    """Every inventory-holding record in the world: [{id, owner, items}]."""
+    j = json.loads(text)
+    P, S = j["Preserialize"], j["Serialize"]
+    owners = {}
+    for a in P.get("SpawnedWorldActors", []) + P.get("PersistentWorldActors", []):
+        nm = (a.get("Class") or a.get("Path") or "?").rsplit("/", 1)[-1].split(":")[-1]
+        for i in _tid(a):
+            owners[i] = nm
+    out = []
+    for k, v in S.items():
+        if isinstance(v, dict) and isinstance(v.get("InventoryItems"), list):
+            out.append({"id": k, "owner": owners.get(k, "unknown"),
+                        "items": len(v["InventoryItems"])})
+    return out
+
+
+def set_season(text, path):
+    if not ASSET_PATH_RE.match(path or ""):
+        raise SystemExit("That isn't a valid season name.")
+    cur = _manager(text, "TimeManager")
+    if cur.get("ActiveSeason") == path:
+        return text
+    # a fresh season starts now, and nothing is left fading out
+    return _set_manager(text, "TimeManager", ActiveSeason=json.dumps(path),
+                        FadingOutSeason='""', WorldTimeSeasonStarted="-60")
+
+
+def set_weather(text, path, minutes=20):
+    if not ASSET_PATH_RE.match(path or ""):
+        raise SystemExit("That isn't a valid weather name.")
+    minutes = float(minutes)
+    if not 1 <= minutes <= 600:
+        raise SystemExit("Weather duration must be between 1 and 600 minutes.")
+    return _set_manager(text, "WeatherManager", CurrentWeather=json.dumps(path),
+                        WorldTimeWeatherEnds=_numtxt(minutes * 60))
+
+
+def _check_day(day_length):
+    if not day_length or float(day_length) <= 0:
+        raise SystemExit("Day length must be a positive number of seconds.")
+    return float(day_length)
+
+
+def time_of_day(text, day_length=DEFAULT_DAY_LENGTH, start_hour=0.0):
+    """Hour of the day (0-24) the world is at, given the day length and the clock hour
+    a day starts at. Both numbers are ASSUMPTIONS until calibrated in game."""
+    d = _check_day(day_length)
+    since = -float(_manager(text, "TimeManager")["WorldTimeDayStarted"])
+    return (float(start_hour) + since / d * 24.0) % 24.0
+
+
+def set_time_of_day(text, hour, day_length=DEFAULT_DAY_LENGTH, start_hour=0.0):
+    d = _check_day(day_length)
+    hour = float(hour)
+    if not 0 <= hour < 24:
+        raise SystemExit("The hour must be from 0 up to (not including) 24.")
+    since = ((hour - float(start_hour)) % 24.0) / 24.0 * d
+    return _set_manager(text, "TimeManager", WorldTimeDayStarted=_numtxt(-since))
+
+
+def calibrate_start_hour(text, current_hour, day_length=DEFAULT_DAY_LENGTH):
+    """The clock hour a day starts at, if the game clock read `current_hour` when
+    this save was made."""
+    d = _check_day(day_length)
+    since = -float(_manager(text, "TimeManager")["WorldTimeDayStarted"])
+    return (float(current_hour) - since / d * 24.0) % 24.0
+
+
+def parse_hhmm(s):
+    m = re.match(r"^\s*(\d{1,2})(?::(\d{2}))?\s*$", s or "")
+    if not m:
+        raise SystemExit("Type the time like 14:30.")
+    h, mi = int(m.group(1)), int(m.group(2) or 0)
+    if h > 23 or mi > 59:
+        raise SystemExit("Type the time like 14:30 (hours 0-23, minutes 0-59).")
+    return h + mi / 60.0
+
+
+def fmt_hhmm(hour):
+    m = int(round((hour % 24) * 60)) % (24 * 60)
+    return f"{m // 60:02d}:{m % 60:02d}"
+
+
+def erase_dropped(text):
+    """Remove every item lying on the ground. Buildings are not touched.
+    Returns (text, number removed)."""
+    text, ids, n = _filter_actor_list(
+        text, "SpawnedWorldActors",
+        lambda o: str(o.get("Class", "")).startswith("/Game/Items/"))
+    if n:
+        text = _drop_serialize(text, ids)
+    json.loads(text)
+    return text, n
+
+
+def refresh_resources(text):
+    """Make harvested plants, flint and berries come back: forget which resource props
+    were harvested or are waiting to respawn. Hives, doors and buildings are kept.
+    Returns (text, {"resources": n, "timers": n, "destroyed": n})."""
+    ser, pm = _world_parts(text)
+    counts = {"resources": 0, "timers": 0, "destroyed": 0}
+    prop = _manager(text, "PropManager")
+    vals = {}
+    if "RespawningInstances" in prop:
+        keep = [x for x in prop["RespawningInstances"]
+                if not _RESOURCE_PATH_RE.search(x.get("Path", ""))]
+        counts["timers"] = len(prop["RespawningInstances"]) - len(keep)
+        vals["RespawningInstances"] = json.dumps(keep, separators=(",", ":"))
+    if "ActorPathsForLoadDestruction" in prop:
+        keep = [x for x in prop["ActorPathsForLoadDestruction"]
+                if not _RESOURCE_PATH_RE.search(x)]
+        counts["destroyed"] = len(prop["ActorPathsForLoadDestruction"]) - len(keep)
+        vals["ActorPathsForLoadDestruction"] = json.dumps(keep, separators=(",", ":"))
+    if vals:
+        text = _set_manager(text, "PropManager", **vals)
+    text, ids, n = _filter_actor_list(
+        text, "PersistentWorldActors",
+        lambda o: bool(re.search(r"\.BP_PA_[A-Za-z0-9_]*$", o.get("Path", ""))))
+    counts["resources"] = n
+    if n:
+        text = _drop_serialize(text, ids)
+    json.loads(text)
+    return text, counts
+
+
 # --------------------------------------------------------------------- main
+def cmd_worldinfo(text):
+    w = world_info(text)
+    print(f"World: {w['name']}   game {w['game']}   saved {w['saved']}")
+    print(f"Season:  {pretty_world_asset(w['season'] or '?')}")
+    print(f"Weather: {pretty_world_asset(w['weather'] or '?')}")
+    if w["day_started"] is not None:
+        print(f"Time of day (assuming {DEFAULT_DAY_LENGTH:.0f} s days starting at 00:00): "
+              f"{fmt_hhmm(time_of_day(text))}  [guess; see 'settime --help']")
+    print(f"Dropped items on the ground: {w['dropped']}")
+    print(f"Buildings you placed: {w['built']}")
+    print(f"Harvested resources waiting to come back: {w['resources']} "
+          f"(+{w['respawning']} timers, {w['destroyed']} berries/pickups)")
+    print(f"Hives saved: {w['hives']}")
+    full = [c for c in w["containers"] if c["items"]]
+    print(f"Containers: {len(w['containers'])} saved, {len(full)} with items")
+
+
 def cmd_show(kind, text):
     j = json.loads(text)
     print(f"{kind}   game {j.get('GameVersion')}   saved {j.get('TimeSaved')}")
     if kind != "SMALLAND_PLAYER":
-        print("World:", j.get("WorldName"),
-              f"({len(j['Serialize'])} saved objects)")
-        print("No edit commands for world files yet; use export/import for "
-              "manual JSON edits.")
-        return
+        return cmd_worldinfo(text)
     print("Player:", j.get("PlayerName"))
     S = j["Serialize"]
     for v in S.values():
@@ -2145,6 +2505,9 @@ def main():
                        ("dupcompanion", ["file", "creature"]),
                        ("setcolor", ["file", "creature"]),
                        ("addtrait", ["file", "creature", "trait"]),
+                       ("worldinfo", ["file"]), ("setseason", ["file", "season"]),
+                       ("setweather", ["file", "weather"]), ("settime", ["file", "time"]),
+                       ("erasedrops", ["file"]), ("refreshresources", ["file"]),
                        ("deltrait", ["file", "creature", "trait"]),
                        ("add", ["file", "species"]),
                        ("additem", ["file", "item"]), ("delitem", ["file", "item"]),
@@ -2153,7 +2516,8 @@ def main():
         p = sub.add_parser(name)
         for a in args:
             p.add_argument(a)
-        if name in ("set", "qty", "dur", "import", "encampment", "revive", "delcompanion",
+        if name in ("setseason", "setweather", "settime", "erasedrops", "refreshresources",
+                    "set", "qty", "dur", "import", "encampment", "revive", "delcompanion",
                     "dupcompanion", "setcolor", "addtrait", "deltrait", "add",
                     "additem",
                     "delitem"):
@@ -2161,6 +2525,15 @@ def main():
         if name == "setcolor":
             p.add_argument("colors", nargs="+", metavar="COLOR",
                            help="three colors like #CD5129 #FF8566 #FFA891, or 'default'")
+        if name == "setweather":
+            p.add_argument("--minutes", default="20")
+        if name == "settime":
+            p.add_argument("--day-length", default=str(DEFAULT_DAY_LENGTH),
+                           help="seconds in one game day (a guess by default)")
+            p.add_argument("--start-hour", default="0",
+                           help="clock hour a day starts at (default 0)")
+            p.add_argument("--now", default=None, metavar="HH:MM",
+                           help="calibrate: the game clock read this when the save was made")
         if name == "additem":
             p.add_argument("--qty", default="1")
         if name == "add":
@@ -2179,6 +2552,44 @@ def main():
 
     if a.cmd == "show":
         return cmd_show(kind, text)
+    world_cmds = ("worldinfo", "setseason", "setweather", "settime", "erasedrops",
+                  "refreshresources")
+    if a.cmd in world_cmds and kind != WORLD_KIND:
+        raise SystemExit("That command is for world (.wld) files.")
+    if a.cmd == "worldinfo":
+        return cmd_worldinfo(text)
+    if a.cmd == "setseason":
+        names = {n.lower(): season_path(n) for n in SEASON_NAMES}
+        path = names.get(a.season.lower(), a.season)
+        text = set_season(text, path)
+        write(a.file, kind, text, out, a.file)
+        return print(f"Season set to {pretty_world_asset(path)}; saved to {out}")
+    if a.cmd == "setweather":
+        path = weather_lookup(a.weather)
+        text = set_weather(text, path, a.minutes)
+        write(a.file, kind, text, out, a.file)
+        return print(f"Weather set to {pretty_world_asset(path)} for {a.minutes} minutes; "
+                     f"saved to {out}")
+    if a.cmd == "settime":
+        d = float(a.day_length)
+        start = float(a.start_hour)
+        if a.now:
+            start = calibrate_start_hour(text, parse_hhmm(a.now), d)
+            print(f"Calibrated: a day starts at {fmt_hhmm(start)} on the game clock "
+                  f"(use --start-hour {start:.4f} next time).")
+        text = set_time_of_day(text, parse_hhmm(a.time), d, start)
+        write(a.file, kind, text, out, a.file)
+        return print(f"Time of day set to {fmt_hhmm(parse_hhmm(a.time))} (day length "
+                     f"{d:.0f} s, day starts {fmt_hhmm(start)}); saved to {out}")
+    if a.cmd == "erasedrops":
+        text, n = erase_dropped(text)
+        write(a.file, kind, text, out, a.file)
+        return print(f"Removed {n} dropped items; saved to {out}")
+    if a.cmd == "refreshresources":
+        text, c = refresh_resources(text)
+        write(a.file, kind, text, out, a.file)
+        return print(f"Reset {c['resources']} harvested resources, {c['timers']} respawn "
+                     f"timers and {c['destroyed']} pickups; saved to {out}")
     if a.cmd == "companions":
         for c in list_companions(text):
             state = "DOWN" if c["down"] else "ok"
