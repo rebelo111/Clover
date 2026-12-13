@@ -162,6 +162,29 @@ def set_stat(text, stat, value):
                      + " ".join(ATTRS))
 
 
+# Names shown for items. The game's own name can differ from the file name (the
+# "Coin" item is called "Hoot Coin" in game), so a name can be replaced here. Your own
+# renames (made in the Items list) are loaded into USER_ITEM_NAMES by the GUI.
+BUILTIN_ITEM_NAMES = {
+    "/Game/Items/Other/BPI_Coin.BPI_Coin_C": "Hoot Coin",
+}
+USER_ITEM_NAMES = {}
+
+
+def custom_item_name(cls):
+    """The replacement name for an item class, or None to use the file name."""
+    return USER_ITEM_NAMES.get(cls) or BUILTIN_ITEM_NAMES.get(cls)
+
+
+def set_user_item_names(names):
+    """Replace the user's own item names (class path -> name). Bad entries are skipped."""
+    USER_ITEM_NAMES.clear()
+    for k, v in (names or {}).items():
+        if isinstance(k, str) and k.startswith("/Game/") and isinstance(v, str) \
+                and v.strip() and len(v.strip()) <= 60:
+            USER_ITEM_NAMES[k] = v.strip()
+
+
 def items(text):
     j = json.loads(text)
     S = j["Serialize"]
@@ -173,8 +196,10 @@ def items(text):
         for it in lst:
             i = str(it["Id"])
             d = S.get(i, {})
-            name = re.sub(r"^BPI_|_C$", "", it["Class"].rsplit(".", 1)[-1])
-            rows.append({"id": i, "name": name, "where": where,
+            raw = re.sub(r"^BPI_|_C$", "", it["Class"].rsplit(".", 1)[-1])
+            name = custom_item_name(it["Class"]) or raw
+            rows.append({"id": i, "name": name, "raw": raw, "class": it["Class"],
+                         "where": where,
                          "qty": d.get("Quantity"), "dur": d.get("Durability")})
     return rows
 
@@ -212,7 +237,7 @@ def pick(rows, who, field):
     if who.isdigit():
         hit = [r for r in rows if r["id"] == who]
     else:
-        hit = [r for r in rows if r["name"].lower() == who.lower()]
+        hit = [r for r in rows if who.lower() in (r["name"].lower(), r["raw"].lower())]
         if not hit:
             hit = [r for r in rows if who.lower() in r["name"].lower()]
     hit = [r for r in hit if r[field] is not None]
@@ -412,6 +437,17 @@ KNOWN_SPECIES = {
         {"level_key": "NLevel", "subobject": False, "assumed": True},
     "/Game/Pawns/Animals/Sawyer/BP_Sawyer.BP_Sawyer_C":
         {"level_key": "NLevel", "subobject": False, "assumed": True},
+    # Firefly: reported working in the game by a player (added with the NLevel layout)
+    "/Game/Pawns/Animals/Firefly/BP_Firefly.BP_Firefly_C":
+        {"level_key": "NLevel", "subobject": False},
+    # Goshawk: reported working in the game by a player (added with the NLevel layout)
+    "/Game/Pawns/Animals/Eagle/BP_Hawk.BP_Hawk_C":
+        {"level_key": "NLevel", "subobject": False},
+    # Snake and Mouse: reported working in the game by a player (added with the NLevel layout)
+    "/Game/Pawns/Animals/Snake/BP_Snake.BP_Snake_C":
+        {"level_key": "NLevel", "subobject": False},
+    "/Game/Pawns/Animals/Mouse/BP_Mouse.BP_Mouse_C":
+        {"level_key": "NLevel", "subobject": False},
     "/Game/Pawns/Animals/Ants/AntWarrior_Red/BP_AntWarrior_Red.BP_AntWarrior_Red_C":
         {"level_key": "Level", "subobject": False, "assumed": True},
     "/Game/Pawns/Animals/Ants/AntWarrior_Ghost/BP_Ant_Ghost.BP_Ant_Ghost_C":
@@ -460,17 +496,14 @@ GAME_CREATURES = {
 # creature or refuse the save. They are listed because you asked for every creature.
 # To replace a guess with the real name, press F6 near that creature and import the file.
 _GUESSED = (
-    ("AlbinoScorpion", "AlbinoScorpion"), ("BlackHornet", "BlackHornet"),
-    ("Bird", "Bird"), ("BlueTit", "BlueTit"), ("Eagle", "Eagle"),
-    ("Firefly", "Firefly"), ("Lizard", "Lizard"), ("RhinoBeetle", "RhinoBeetle"),
-    ("Scorpion", "Scorpion"), ("Spider", "Spider"), ("Ghost/Ghost", "Ghost"),
-    ("Ghost/Ghost", "Ghost_Greater"), ("Mantis", "Mantis"), ("Snake", "Snake"),
-    ("Mouse", "Mouse"), ("Tarantula", "Tarantula"), ("StagBeetle", "StagBeetle"),
+    ("BlackHornet", "BlackHornet"),
+    ("RhinoBeetle", "RhinoBeetle"),
+    ("Scorpion", "Scorpion"), ("Mantis", "Mantis"),
+    ("StagBeetle", "StagBeetle"),
     ("Stinkbug", "Stinkbug"), ("Mosquito", "Mosquito"), ("Fly", "Fly"),
     ("WolfSpider", "WolfSpider"), ("BlackWidow", "BlackWidow"),
     ("JumpingSpider", "JumpingSpider"), ("HornedBeetle", "HornedBeetle"),
-    ("Toad", "Toad"), ("Cockroach", "Cockroach"), ("ColonySpider", "ColonySpider"),
-    ("TarantulaHawkWasp", "TarantulaHawkWasp"),
+    ("Toad", "Toad"), ("Cockroach", "Cockroach"),
 )
 GUESSED_CREATURES = {
     f"/Game/Pawns/Animals/{folder}/BP_{name}.BP_{name}_C":
@@ -488,6 +521,12 @@ _USER_SPECIES = (
     ("Frog/BP_Toad", "NLevel"), ("Cockroach/BP_Cockroach", "NLevel"),
     ("StagBeetle/BP_StagBeetle", "NLevel"), ("Mosquito/BP_Mosquito", "NLevel"),
     ("RhinoBeetle/BP_RhinoBeetle", "NLevel"),
+    ("MantisElite/BP_MantisElite", "NLevel"), ("SpiderColony/BP_SpiderColony", "NLevel"),
+    ("SmallLizard/BP_SmallLizard", "NLevel"), ("Mantis/BP_Mantis", "NLevel"),
+    ("Scorpion/BP_Scorpion", "NLevel"), ("HornedBeetle/BP_HornedBeetle", "NLevel"),
+    ("WaspQueen/BP_WaspQueen", "NLevel"), ("JumpingSpider/BP_JumpingSpider", "NLevel"),
+    ("JumpingSpider/Crystallized/Winter/BP_JumpingSpiderCrystalized_Winter", "NLevel"),
+    ("Ants/AntWorker_Black/BP_AntWorker_Black", "Level"),
     ("Fly/BP_Fly", "Level"), ("BlackHornet/BP_BlackHornet", "Level"),
     ("DragonflyNocturnal/Crystallized/Winter/BP_DragonflyNocturnalCrystallized_Winter",
      "NLevel"),
@@ -599,7 +638,30 @@ def _split_words(name):
     return re.sub(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", " ", name)
 
 
+# Names the game shows that differ from the internal class name.
+CREATURE_NAMES = {
+    "/Game/Pawns/Animals/Ants/AntWarrior_Red/BP_AntWarrior_Red.BP_AntWarrior_Red_C": "Bull Ant",
+    "/Game/Pawns/Animals/Ants/AntWarrior_Ghost/BP_Ant_Ghost.BP_Ant_Ghost_C": "Dawn Ant",
+    "/Game/Pawns/Animals/Ants/AntWarrior_Black/BP_AntWarrior_Black.BP_AntWarrior_Black_C": "Carpenter Ant Warrior",
+    "/Game/Pawns/Animals/Ants/AntWorker_Black/BP_AntWorker_Black.BP_AntWorker_Black_C": "Carpenter Ant Worker",
+    "/Game/Pawns/Animals/Snake/BP_Snake.BP_Snake_C": "Viper",
+    "/Game/Pawns/Animals/Fly/BP_Fly.BP_Fly_C": "Grey Fly",
+    "/Game/Pawns/Animals/Dragonfly1/BP_Dragonfly1.BP_Dragonfly1_C": "Dragonfly",
+    "/Game/Pawns/Animals/MantisElite/BP_MantisElite.BP_MantisElite_C": "Red Mantis",
+    "/Game/Pawns/Animals/BlueTit_Domesticated/BP_BlueTit_Domesticated.BP_BlueTit_Domesticated_C": "Blue Tit",
+    "/Game/Pawns/Animals/Eagle/BP_Hawk.BP_Hawk_C": "Goshawk",
+    "/Game/Pawns/Animals/SpiderA/BP_SpiderA.BP_SpiderA_C": "Wolf Spider",
+    "/Game/Pawns/Animals/SpiderB/BP_SpiderB.BP_SpiderB_C": "Black Widow",
+    "/Game/Pawns/Animals/SpiderMom/BP_SpiderMom.BP_SpiderMom_C": "Spider Matriarch",
+    "/Game/Pawns/Animals/AlbinoScorpion/Companion_Wyrdweaver/BP_Albino_Scorpion_Comp_Wyrdweaver.BP_Albino_Scorpion_Comp_Wyrdweaver_C": "Wyrd-crazed Albino Scorpion",
+    # the other creature whose class is named WolfSpider lives in the SpiderNocturnal folder
+    "/Game/Pawns/Animals/SpiderNocturnal/BP_WolfSpider.BP_WolfSpider_C": "Wolf Spider (Nocturnal)",
+}
+
+
 def pretty_creature(cls):
+    if cls in CREATURE_NAMES:
+        return CREATURE_NAMES[cls]
     base = cls.rsplit(".", 1)[-1]
     base = re.sub(r"^BP_|_C$", "", base)
     parts = [_split_words(p) for p in base.split("_")]
@@ -1148,10 +1210,14 @@ GECKO_CLASS = "/Game/Pawns/Animals/Gecko/BP_Gecko.BP_Gecko_C"
 # for each of the three color areas on its body (MC_R, MC_G, MC_B). A normal gecko has
 # none of these fields. The rust gecko has them, copied here exactly from a rust gecko
 # tamed in the game. It is the same BP_Gecko class: there is no separate rust creature.
+ANT_WARRIOR_CLASS = "/Game/Pawns/Animals/Ants/AntWarrior_Red/BP_AntWarrior_Red.BP_AntWarrior_Red_C"
 COLOR_KEYS = ("MC_R", "MC_G", "MC_B")
 CREATURE_COLORS = {
     "rust": {"label": "Rust gecko", "only": GECKO_CLASS,
              "MC_R": 4291645737, "MC_G": 4294935910, "MC_B": 4294944913},
+    # copied exactly from a tamed hive-variant Bull Ant (internal name "Ant Warrior (Red)")
+    "hivegreen": {"label": "Hive Green", "only": ANT_WARRIOR_CLASS,
+                  "MC_R": 4292341248, "MC_G": 4291291648, "MC_B": 4281044965},
 }
 
 
@@ -1305,7 +1371,7 @@ def add_companion(text, cls, level=1, nickname="", info=None, destination=None,
             "UNVERIFIED creature: this name is a GUESS from the game's folder naming; "
             "the real class may be called something else. If it is wrong, the creature "
             "won't appear and the game may refuse to load the save. Test on a backup.")
-    elif info.get("assumed") or info.get("imported"):
+    elif info.get("imported"):
         notes.append(
             "UNVERIFIED creature: the name comes from the game, but how this creature "
             "is saved has never been checked. It may not appear, or the game may not "
@@ -1345,6 +1411,15 @@ def names_from_text(text):
     return creatures, items
 
 
+REMOVED_GUESSES = {
+    f"/Game/Pawns/Animals/{f}/BP_{n}.BP_{n}_C" for f, n in (
+        ("AlbinoScorpion", "AlbinoScorpion"), ("Tarantula", "Tarantula"),
+        ("TarantulaHawkWasp", "TarantulaHawkWasp"), ("HawkWasp", "HawkWasp"),
+        ("Ghost/Ghost", "Ghost"), ("Ghost/Ghost", "Ghost_Greater"),
+        ("ColonySpider", "ColonySpider"), ("Lizard", "Lizard"), ("Bird", "Bird"),
+        ("BlueTit", "BlueTit"), ("Spider", "Spider"), ("Eagle", "Eagle"))}
+
+
 def species_choices(extra=None):
     """[(label, class path, info)] for every creature type we can add: those seen in
     saves, those named by the game, and any learned or imported."""
@@ -1354,15 +1429,23 @@ def species_choices(extra=None):
     for c, i in GUESSED_CREATURES.items():       # a guess never hides a real name
         if pretty_creature(c).lower().replace(" ", "") not in have and c not in known:
             known[c] = i
-    known.update(extra or {})
+    builtin = set(known) | set(KNOWN_SPECIES)
+    # names that were guessed once, reported as not working, and removed; an old copy
+    # in a player's own settings file must not bring them back
+    extra = {c: i for c, i in (extra or {}).items() if c not in REMOVED_GUESSES}
+    known.update(extra)
     known.update({c: i for c, i in KNOWN_SPECIES.items()
                   if not i.get("assumed") or c not in known})
-    out = []
+    out, seen = [], {}
     for c, i in known.items():
-        label = pretty_creature(c) + (
-            "  (guessed name)" if i.get("guessed") else
-            "  (untested)" if i.get("assumed") or i.get("imported") else "")
-        out.append((label, c, i))
+        label = pretty_creature(c) + ("  (guessed name)" if i.get("guessed") else "")
+        if label in seen:                       # one entry per name: keep the built-in one
+            if c in builtin and seen[label][1] not in builtin:
+                out[out.index(seen[label])] = (label, c, i)
+                seen[label] = (label, c, i)
+            continue
+        seen[label] = (label, c, i)
+        out.append(seen[label])
     return sorted(out, key=lambda x: x[0].lower())
 
 
@@ -1936,6 +2019,9 @@ def item_category(cls):
 
 
 def item_label(cls):
+    custom = custom_item_name(cls)
+    if custom:
+        return custom
     base = cls.rsplit(".", 1)[-1]
     base = re.sub(r"^BPI_|_C$", "", base)
     base = re.sub(r"^Con_", "", base).replace("_", " ").replace("-", " ")
@@ -2454,6 +2540,173 @@ def refresh_resources(text):
     return text, counts
 
 
+# ------------------------------------------------------------------- factions
+# The player's faction lives in one small record (the one "PlayerFactionRelations" points
+# to): {"CP": contribution points, "FactionRelations": [...], "ActiveFaction": path}.
+# Seen in real saves: Drustana, Lisandra, Mirmek and Skadi. What a filled "FactionRelations" list looks like
+# is not known (it was empty in every save), so it is left alone.
+FACTION_DIR = "/Game/Factions"
+KNOWN_FACTIONS = ("Drustana", "Lisandra", "Mirmek", "Skadi")
+FACTION_PATH_RE = re.compile(r"^/Game/Factions/([A-Za-z0-9_]+)/FD_\1\.FD_\1$")
+FACTION_IN_TEXT_RE = re.compile(r'"(/Game/Factions/([A-Za-z0-9_]+)/FD_\2\.FD_\2)"')
+MAX_CP = 1000000
+
+
+def faction_path(name):
+    return f"{FACTION_DIR}/{name}/FD_{name}.FD_{name}"
+
+
+def pretty_faction(path):
+    m = FACTION_PATH_RE.match(path or "")
+    return _split_words(m.group(1)) if m else (path or "")
+
+
+def factions_in_save(text):
+    return {m.group(1) for m in FACTION_IN_TEXT_RE.finditer(text)}
+
+
+def faction_choices(extra=None):
+    """[(label, path, verified)]: the factions seen in real saves, then any others found."""
+    seen = {faction_path(n) for n in KNOWN_FACTIONS}
+    paths = seen | {p for p in (extra or []) if FACTION_PATH_RE.match(p)}
+    return sorted(((pretty_faction(p) + ("" if p in seen else "  (found in a save)"), p,
+                    p in seen) for p in paths), key=lambda r: r[0].lower())
+
+
+def _faction_span(text):
+    m = re.search(r'"PlayerFactionRelations":\{"Id":(\d+)', text)
+    if not m:
+        raise SystemExit("This save has no faction data.")
+    sa, sb = _abs_members(text, 0, len(text))["Serialize"]
+    rec = _abs_members(text, sa, sb).get(m.group(1))
+    if rec is None:
+        raise SystemExit("This save has no faction record yet (you may not have "
+                         "joined a faction).")
+    return rec
+
+
+def faction_info(text):
+    """{'cp', 'faction' (path or ''), 'name', 'relations'}, or None without a record."""
+    try:
+        a, b = _faction_span(text)
+    except SystemExit:
+        return None
+    d = json.loads(text[a:b])
+    path = d.get("ActiveFaction") or ""
+    cp = d.get("CP", 0)
+    return {"cp": int(cp) if isinstance(cp, (int, float)) else 0, "faction": path,
+            "name": pretty_faction(path) if path else "(none)",
+            "relations": d.get("FactionRelations", [])}
+
+
+def parse_cp(value):
+    try:
+        f = float(str(value).strip())
+    except ValueError:
+        raise SystemExit("Contribution points must be a whole number.")
+    if f != int(f) or f < 0:
+        raise SystemExit("Contribution points must be a whole number, 0 or more.")
+    if f > MAX_CP:
+        raise SystemExit(f"Contribution points can't be above {MAX_CP:,} here.")
+    return int(f)
+
+
+def set_cp(text, value):
+    n = parse_cp(value)
+    a, b = _faction_span(text)
+    return text[:a] + _obj_set(text[a:b], "CP", str(n)) + text[b:]
+
+
+def set_faction(text, path):
+    if not FACTION_PATH_RE.match(path or ""):
+        raise SystemExit("That doesn't look like a faction's internal name. It should "
+                         "look like " + faction_path("Mirmek"))
+    a, b = _faction_span(text)
+    return text[:a] + _obj_set(text[a:b], "ActiveFaction", json.dumps(path)) + text[b:]
+
+
+# Tiers. Seen in real saves: before any tier is bought, "FactionRelations" is an empty
+# list (tier 1). Buying Drustana tier 2 gave
+#   {"Faction": <path>, "XP": 0, "LVL": 1}
+# and tier 3 gave the same with "LVL": 2, so LVL is the tier minus one. Tier 3 is the
+# highest. What XP counts is unknown (it stayed 0).
+MAX_TIER = 3
+
+
+def tier_name(entry):
+    """Tier shown for a standing entry, or None without one."""
+    if entry is None:
+        return None
+    lvl = entry.get("LVL", 0)
+    return int(lvl) + 1 if isinstance(lvl, (int, float)) else None
+
+
+def faction_standings(text):
+    """[(path, entry or None, active)] for every known faction (seen + in the save)."""
+    info = faction_info(text)
+    active = info["faction"] if info else ""
+    rel = {e.get("Faction"): e for e in (info["relations"] if info else [])
+           if isinstance(e, dict)}
+    paths = {faction_path(n) for n in KNOWN_FACTIONS} | set(rel) | \
+        {p for p in factions_in_save(text) if FACTION_PATH_RE.match(p)}
+    return sorted(((p, rel.get(p), p == active) for p in paths),
+                  key=lambda r: pretty_faction(r[0]).lower())
+
+
+def faction_tier(text, path):
+    """The tier (1 to 3) a faction is at; 1 when it has no standing entry."""
+    info = faction_info(text)
+    for e in (info["relations"] if info else []):
+        if isinstance(e, dict) and e.get("Faction") == path:
+            return tier_name(e) or 1
+    return 1
+
+
+def unlock_tier(text, path, tier):
+    """Put a faction at tier 2 or 3 (no points are taken). Returns the new text.
+
+    Raises SystemExit if it is already at that tier or higher."""
+    if tier not in (2, MAX_TIER):
+        raise SystemExit(f"Only tiers 2 and {MAX_TIER} can be unlocked.")
+    if not FACTION_PATH_RE.match(path or ""):
+        raise SystemExit("That doesn't look like a faction's internal name.")
+    a, b = _faction_span(text)
+    rec = json.loads(text[a:b])
+    rel = rec.get("FactionRelations")
+    if not isinstance(rel, list):
+        rel = []
+    lvl = tier - 1
+    for e in rel:
+        if isinstance(e, dict) and e.get("Faction") == path:
+            have = tier_name(e) or 1
+            if have >= tier:
+                raise SystemExit(f"{pretty_faction(path)} is already at tier {have}"
+                                 + (" (the highest)." if have >= MAX_TIER else "."))
+            e["LVL"] = lvl
+            e.setdefault("XP", 0)
+            break
+    else:
+        rel.append({"Faction": path, "XP": 0, "LVL": lvl})
+    val = json.dumps(rel, separators=(",", ":"), ensure_ascii=False)
+    return text[:a] + _obj_set(text[a:b], "FactionRelations", val) + text[b:]
+
+
+def unlock_tier2(text, path):
+    return unlock_tier(text, path, 2)
+
+
+def resolve_faction(name, extra=None):
+    if (name or "").startswith("/Game/"):
+        return name
+    key = re.sub(r"[^a-z0-9]", "", (name or "").lower())
+    hit = [r for r in faction_choices(extra)
+           if re.sub(r"[^a-z0-9]", "", pretty_faction(r[1]).lower()) == key]
+    if len(hit) != 1:
+        raise SystemExit("Faction must be one of: " + ", ".join(
+            pretty_faction(r[1]) for r in faction_choices(extra)))
+    return hit[0][1]
+
+
 # --------------------------------------------------------------------- main
 def cmd_worldinfo(text):
     w = world_info(text)
@@ -2487,6 +2740,11 @@ def cmd_show(kind, text):
     for v in j["PlayerCharacter"]["Serialize"].values():
         print(f"Health {v.get('Health')}  Energy {v.get('Energy')}  "
               f"Food {v.get('Food')}")
+    fi = faction_info(text)
+    if fi:
+        act = next((e for p, e, ac in faction_standings(text) if ac), None)
+        print(f"Faction: {fi['name']}   Tier: {tier_name(act) or 1}   "
+              f"Contribution points: {fi['cp']}")
     print(f"\n{'ID':>8}  {'ITEM':32} {'WHERE':9} VALUE")
     for r in items(text):
         val = (f"x{r['qty']}" if r["qty"] is not None else
@@ -2507,6 +2765,10 @@ def main():
                        ("addtrait", ["file", "creature", "trait"]),
                        ("worldinfo", ["file"]), ("setseason", ["file", "season"]),
                        ("setweather", ["file", "weather"]), ("settime", ["file", "time"]),
+                       ("faction", ["file"]), ("tiers", ["file"]), ("unlocktier2", ["file", "faction"]),
+                       ("unlocktier3", ["file", "faction"]),
+                       ("setcp", ["file", "points"]),
+                       ("setfaction", ["file", "faction"]),
                        ("erasedrops", ["file"]), ("refreshresources", ["file"]),
                        ("deltrait", ["file", "creature", "trait"]),
                        ("add", ["file", "species"]),
@@ -2517,7 +2779,7 @@ def main():
         for a in args:
             p.add_argument(a)
         if name in ("setseason", "setweather", "settime", "erasedrops", "refreshresources",
-                    "set", "qty", "dur", "import", "encampment", "revive", "delcompanion",
+                    "setcp", "setfaction", "unlocktier2", "unlocktier3", "set", "qty", "dur", "import", "encampment", "revive", "delcompanion",
                     "dupcompanion", "setcolor", "addtrait", "deltrait", "add",
                     "additem",
                     "delitem"):
@@ -2556,6 +2818,37 @@ def main():
                   "refreshresources")
     if a.cmd in world_cmds and kind != WORLD_KIND:
         raise SystemExit("That command is for world (.wld) files.")
+    if a.cmd in ("faction", "tiers", "unlocktier2", "unlocktier3", "setcp",
+                  "setfaction") \
+            and kind != "SMALLAND_PLAYER":
+        raise SystemExit("That command is for character (.plr) files.")
+    if a.cmd == "faction":
+        fi = faction_info(text)
+        if not fi:
+            raise SystemExit("This save has no faction record yet.")
+        return print(f"Faction: {fi['name']}   Contribution points: {fi['cp']}")
+    if a.cmd == "tiers":
+        for p, e, act in faction_standings(text):
+            t = tier_name(e)
+            print(f"{pretty_faction(p):10} {'(your faction)' if act else '':15} "
+                  + (f"tier {t}  xp {e.get('XP')}" if t else
+                     ("tier 1" if act else "no record")))
+        return
+    if a.cmd in ("unlocktier2", "unlocktier3"):
+        n = 2 if a.cmd == "unlocktier2" else 3
+        path = resolve_faction(a.faction, factions_in_save(text))
+        text = unlock_tier(text, path, n)
+        write(a.file, kind, text, out, a.file)
+        return print(f"{pretty_faction(path)} set to tier {n}; saved to {out}")
+    if a.cmd == "setcp":
+        text = set_cp(text, a.points)
+        write(a.file, kind, text, out, a.file)
+        return print(f"Contribution points set to {parse_cp(a.points)}; saved to {out}")
+    if a.cmd == "setfaction":
+        path = resolve_faction(a.faction, factions_in_save(text))
+        text = set_faction(text, path)
+        write(a.file, kind, text, out, a.file)
+        return print(f"Faction set to {pretty_faction(path)}; saved to {out}")
     if a.cmd == "worldinfo":
         return cmd_worldinfo(text)
     if a.cmd == "setseason":

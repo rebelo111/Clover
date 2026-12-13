@@ -382,7 +382,50 @@ ICON_PNGS = (
 )
 
 
-SPECIES_FILE = os.path.join(os.path.expanduser("~"), ".smalland_editor_species.json")
+def _app_dir():
+    """The folder the editor runs from: next to the exe, or next to this script."""
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(os.path.abspath(sys.executable))
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+def _folder_writable(folder):
+    probe = os.path.join(folder, ".smalland_write_test")
+    try:
+        with open(probe, "w") as f:
+            f.write("x")
+        os.remove(probe)
+        return True
+    except OSError:
+        return False
+
+
+def data_file(name):
+    """Where a settings file lives: next to the editor, so it travels with the exe.
+
+    The names have no leading dot, so Windows doesn't hide them. If that folder can't
+    be written to (e.g. Program Files), the user folder is used instead. A file from an
+    older version (same name with a leading dot, next to the editor or in the user
+    folder) is copied to the new name the first time; the old copy is left alone."""
+    home_dir = os.path.expanduser("~")
+    base = _app_dir()
+    if not _folder_writable(base):
+        return os.path.join(home_dir, name)
+    here = os.path.join(base, name)
+    if not os.path.exists(here):
+        for old in (os.path.join(base, "." + name), os.path.join(home_dir, "." + name),
+                    os.path.join(home_dir, name)):
+            if os.path.exists(old):
+                try:
+                    import shutil
+                    shutil.copyfile(old, here)
+                except OSError:
+                    return old
+                break
+    return here
+
+
+SPECIES_FILE = data_file("smalland_editor_species.json")
 
 
 def load_species():
@@ -401,7 +444,7 @@ def save_species(d):
         pass
 
 
-COLORS_FILE = os.path.join(os.path.expanduser("~"), ".smalland_editor_colors.json")
+COLORS_FILE = data_file("smalland_editor_colors.json")
 COLOR_LABELS = [("MC_R", "Color 1"), ("MC_G", "Color 2"), ("MC_B", "Color 3")]
 
 
@@ -429,7 +472,7 @@ def save_color_presets(d):
         pass
 
 
-TRAITS_FILE = os.path.join(os.path.expanduser("~"), ".smalland_editor_traits.json")
+TRAITS_FILE = data_file("smalland_editor_traits.json")
 
 
 def load_traits():
@@ -448,7 +491,7 @@ def save_traits(lst):
         pass
 
 
-WORLD_FILE = os.path.join(os.path.expanduser("~"), ".smalland_editor_world.json")
+WORLD_FILE = data_file("smalland_editor_world.json")
 
 
 def load_world_settings():
@@ -478,7 +521,7 @@ def save_world_settings(d):
         pass
 
 
-ITEMS_FILE = os.path.join(os.path.expanduser("~"), ".smalland_editor_items.json")
+ITEMS_FILE = data_file("smalland_editor_items.json")
 
 
 def load_items():
@@ -495,6 +538,27 @@ def save_items(lst):
             json.dump(sorted(lst), f, indent=1)
     except OSError:
         pass
+
+
+ITEMNAMES_FILE = data_file("smalland_editor_itemnames.json")
+
+
+def load_item_names():
+    try:
+        with open(ITEMNAMES_FILE, encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_item_names(d):
+    try:
+        with open(ITEMNAMES_FILE, "w", encoding="utf-8") as f:
+            json.dump(d, f, indent=1, sort_keys=True, ensure_ascii=False)
+        return True
+    except OSError:
+        return False
 
 
 def read_stats(text):
@@ -550,6 +614,8 @@ class App(tk.Tk):
         self.c_shown = {}
         self.learned = load_species()
         self.learned_items = load_items()
+        self.item_names = load_item_names()
+        se.set_user_item_names(self.item_names)
         self.learned_traits = load_traits()
         self.color_presets = load_color_presets()
         self.world_settings = load_world_settings()
@@ -666,10 +732,13 @@ class App(tk.Tk):
         comp_tab = ttk.Frame(self.nb, padding=4)
         self.nb.add(char_tab, text="Character")
         self.nb.add(comp_tab, text="Companions")
+        faction_tab = ttk.Frame(self.nb, padding=4)
+        self.nb.add(faction_tab, text="Faction")
         world_tab = ttk.Frame(self.nb, padding=4)
         self.nb.add(world_tab, text="World")
         self.build_character_tab(char_tab)
         self.build_companion_tab(comp_tab)
+        self.build_faction_tab(faction_tab)
         self.build_world_tab(world_tab)
         self.show_tabs(False)
 
@@ -773,6 +842,9 @@ class App(tk.Tk):
                                        command=self.delete_selected_item,
                                        state="disabled")
         self.del_item_btn.pack(side="left")
+        self.rename_item_btn = ttk.Button(acts, text="Rename Item…",
+                                          command=self.rename_item, state="disabled")
+        self.rename_item_btn.pack(side="left", padx=(8, 0))
 
     def build_companion_tab(self, tab):
         left = ttk.LabelFrame(tab, text="Tamed creatures", padding=8)
@@ -931,8 +1003,16 @@ class App(tk.Tk):
     def set_enabled(self, on):
         st = "normal" if on else "disabled"
         for b in (self.apply_btn, self.bulk_q, self.bulk_d, self.enc_btn, self.add_btn,
-                  self.add_item_btn, self.del_item_btn):
+                  self.add_item_btn, self.del_item_btn, self.rename_item_btn):
             b.configure(state=st)
+        has = on and se.faction_info(self.text) is not None   # no record: nothing to edit
+        for b in (self.f_cp_btn, self.f_fac_btn):
+            b.configure(state="normal" if has else "disabled")
+        if not on:
+            self.f_tier2_btn.configure(state="disabled")
+            self.f_tier3_btn.configure(state="disabled")
+        self.f_faction.configure(state="readonly" if has else "disabled")
+        self.f_cp.configure(state="normal" if has else "disabled")
         self.set_btn.configure(state="disabled")
 
     def mark(self, dirty=True):
@@ -954,6 +1034,7 @@ class App(tk.Tk):
             e = self.entries[key]
             e.delete(0, "end")
             e.insert(0, s)
+        self.refresh_faction()
         pi = se.player_info(self.text)
         self.shown_avail = "" if pi["free"] is None else str(pi["free"])
         self.avail_entry.delete(0, "end")
@@ -1850,12 +1931,7 @@ class App(tk.Tk):
             "stable. The game also limits your party by a 100-point budget (stronger "
             "creatures cost more), so a new companion may not be allowed to follow you "
             "until you free up points. The list holds every creature the game has "
-            "reported, including ones you can't normally tame. Creatures marked "
-            "(untested) have a real name, but how they are saved hasn't been checked "
-            "yet, so they might not appear in game. Creatures marked (guessed name) are "
-            "ones the game has but whose exact name was never seen, so the name is a "
-            "guess and may be wrong. Open a save that contains one and the editor "
-            "learns it properly. To add a creature that isn't listed, type its "
+            "reported, including ones you can't normally tame. To add a creature that isn't listed, type its "
             "internal name. Back up your save first.")).grid(row=7, column=0, columnspan=2,
                                                            sticky="w", pady=(10, 0))
 
@@ -1947,6 +2023,232 @@ class App(tk.Tk):
         self.status.set(f"Revived {comp['name']}: health restored, resilience set to 0, "
                         "down flag cleared  (press Save to write the file)")
 
+    # ----- faction tab
+    def build_faction_tab(self, tab):
+        box = ttk.LabelFrame(tab, text="Faction", padding=8)
+        box.pack(fill="x")
+        self.f_info = tk.StringVar(value="Open a .plr character save to use this tab.")
+        ttk.Label(box, textvariable=self.f_info, justify="left").pack(anchor="w")
+
+        cp = ttk.LabelFrame(tab, text="Contribution points", padding=8)
+        cp.pack(fill="x", pady=(8, 0))
+        ttk.Label(cp, text="Balance").grid(row=0, column=0, sticky="w")
+        self.f_cp = ttk.Entry(cp, width=10)
+        self.f_cp.grid(row=0, column=1, padx=6)
+        self.f_cp.bind("<Return>", lambda e: self.apply_cp())
+        self.f_cp_btn = ttk.Button(cp, text="Set points", command=self.apply_cp,
+                                   state="disabled")
+        self.f_cp_btn.grid(row=0, column=2)
+        ttk.Label(cp, foreground="#666", wraplength=560, justify="left", text=(
+            "The balance you have to spend with your faction (whole numbers, 0 to "
+            f"{se.MAX_CP:,}). The game only reads it when you load the save.")
+                  ).grid(row=1, column=0, columnspan=3, sticky="w", pady=(6, 0))
+
+        fac = ttk.LabelFrame(tab, text="Current faction", padding=8)
+        fac.pack(fill="x", pady=(8, 0))
+        self.f_faction = ttk.Combobox(fac, state="disabled", width=30, values=[])
+        self.f_faction.grid(row=0, column=0, padx=(0, 6))
+        self.f_fac_btn = ttk.Button(fac, text="Change faction",
+                                    command=self.apply_faction, state="disabled")
+        self.f_fac_btn.grid(row=0, column=1)
+        ttk.Label(fac, foreground="#666", wraplength=560, justify="left", text=(
+            "Only the faction you are in is changed. Your standing with each faction "
+            "and any faction quests or unlocks are not touched (their format isn't "
+            "known), so after switching they may not match. Back up your save first."
+            )).grid(row=1, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        self.build_tier_box(tab)
+
+    def build_tier_box(self, tab):
+        box = ttk.LabelFrame(tab, text="Where you stand with each faction", padding=8)
+        box.pack(fill="x", pady=(8, 0))
+        cols = ("faction", "status", "tier", "xp")
+        self.f_tree = ttk.Treeview(box, columns=cols, show="headings", height=4,
+                                   selectmode="browse")
+        for col, text, w in [("faction", "Faction", 140), ("status", "Status", 150),
+                             ("tier", "Tier", 120), ("xp", "XP", 60)]:
+            self.f_tree.heading(col, text=text)
+            self.f_tree.column(col, width=w, anchor="w")
+        self.f_tree.pack(fill="x")
+        row = ttk.Frame(box)
+        row.pack(fill="x", pady=(6, 0))
+        self.f_tier2_btn = ttk.Button(row, text="Unlock tier 2",
+                                      command=lambda: self.apply_unlock_tier(2),
+                                      state="disabled")
+        self.f_tier2_btn.pack(side="left")
+        self.f_tier3_btn = ttk.Button(row, text="Unlock tier 3",
+                                      command=lambda: self.apply_unlock_tier(3),
+                                      state="disabled")
+        self.f_tier3_btn.pack(side="left", padx=(6, 0))
+        self.f_tree.bind("<<TreeviewSelect>>", lambda e: self.refresh_tier_buttons())
+        ttk.Label(row, foreground="#666", wraplength=440, justify="left", text=(
+            "Select a faction, then press a button. No contribution points are "
+            "taken. Tier 3 is the highest, so both buttons are greyed out there. "
+            "A faction you haven't joined has not been tested.")).pack(side="left",
+                                                                      padx=10)
+
+    def selected_faction(self):
+        sel = self.f_tree.selection()
+        if sel:
+            return sel[0]
+        return (se.faction_info(self.text) or {}).get("faction", "")
+
+    def refresh_tier_buttons(self):
+        """Grey out a button when the selected faction is already at or above that tier."""
+        path = self.selected_faction()
+        on = bool(path) and getattr(self, "kind", None) == "SMALLAND_PLAYER" \
+            and se.faction_info(self.text) is not None
+        tier = se.faction_tier(self.text, path) if on else se.MAX_TIER
+        self.f_tier2_btn.configure(state="normal" if on and tier < 2 else "disabled")
+        self.f_tier3_btn.configure(state="normal" if on and tier < 3 else "disabled")
+
+    def refresh_tiers(self, has_record):
+        # keep the selected row only right after a tier change; a newly opened save,
+        # an undo or a redo starts again on your own faction
+        keep = self.f_tree.selection() if getattr(self, "_keep_tier_sel", False) else ()
+        self._keep_tier_sel = False
+        self.f_tree.delete(*self.f_tree.get_children())
+        active = ""
+        for p, e, act in se.faction_standings(self.text):
+            t = se.tier_name(e)
+            status = "your faction" if act else ""
+            tier = f"Tier {t}" if t else ("Tier 1" if act else "no record")
+            self.f_tree.insert("", "end", iid=p, values=(
+                se.pretty_faction(p), status, tier, "" if e is None else e.get("XP", "")))
+            if act:
+                active = p
+        if has_record:
+            keep = [k for k in keep if self.f_tree.exists(k)] if hasattr(self.f_tree, "exists") \
+                else [k for k in keep if k in self.f_tree.get_children()]
+            pick = keep[0] if keep else active
+            if pick:
+                self.f_tree.selection_set(pick)
+        self.refresh_tier_buttons()
+
+    def apply_unlock_tier(self, tier):
+        path = self.selected_faction()
+        if not path:
+            messagebox.showinfo(f"Unlock tier {tier}", "Select a faction in the list first.")
+            return
+        info = se.faction_info(self.text)
+        extra = ""
+        if info and path != info["faction"]:
+            extra = ("\n\nThis is not the faction you are in. Giving a faction you "
+                     "haven't joined a tier is untested and may not work.")
+        if not messagebox.askyesno(
+                f"Unlock tier {tier}",
+                f"Set {se.pretty_faction(path)} to tier {tier}?\n\nNo contribution points "
+                "are taken. Back up your save first." + extra):
+            return
+        text = self.run(lambda: se.unlock_tier(self.text, path, tier))
+        if text is None:
+            return
+        self.text = text
+        self._keep_tier_sel = True
+        self.refresh()
+        self.mark(True)
+        self.status.set(f"{se.pretty_faction(path)} set to tier {tier}  "
+                        "(press Save to write the file)")
+
+    def refresh_faction(self):
+        fi = se.faction_info(self.text)
+        extra = se.factions_in_save(self.text)
+        fc = se.faction_choices(extra)
+        self.faction_map = {lbl: p for lbl, p, _ in fc}
+        self.f_faction.configure(values=[c[0] for c in fc])
+        self.f_cp.delete(0, "end")
+        self.f_faction.set("")
+        if not fi:
+            self.f_info.set("This save has no faction record (you haven't joined a "
+                            "faction yet), so there is nothing to edit.")
+            self.f_cp_btn.configure(state="disabled")
+            self.f_fac_btn.configure(state="disabled")
+            self.refresh_tiers(False)
+            return
+        act = next((e for p, e, a in se.faction_standings(self.text) if a), None)
+        self.f_info.set(f"Faction: {fi['name']}     Tier: {se.tier_name(act) or 1}     "
+                        f"Contribution points: {fi['cp']}")
+        self.refresh_tiers(True)
+        self.f_cp.insert(0, str(fi["cp"]))
+        label = next((lbl for lbl, p in self.faction_map.items() if p == fi["faction"]),
+                     fi["name"] if fi["faction"] else "")
+        self.f_faction.set(label)
+        self.f_cp_btn.configure(state="normal")
+        self.f_fac_btn.configure(state="normal")
+
+    def apply_cp(self):
+        fi = se.faction_info(self.text)
+        typed = self.f_cp.get().strip()
+        n = self.run(lambda: se.parse_cp(typed))
+        if n is None:
+            return
+        if fi and n == fi["cp"]:
+            self.status.set("Contribution points already at that value.")
+            return
+        text = self.run(lambda: se.set_cp(self.text, n))
+        if text is None:
+            return
+        self.text = text
+        self.refresh()
+        self.mark(True)
+        self.status.set(f"Contribution points set to {n}  (press Save to write the file)")
+
+    def apply_faction(self):
+        fi = se.faction_info(self.text)
+        label = self.f_faction.get().strip()
+        path = getattr(self, "faction_map", {}).get(label)
+        if not path:
+            messagebox.showerror("Can't do that", "Pick a faction from the list.")
+            return
+        if fi and path == fi["faction"]:
+            self.status.set("You are already in that faction.")
+            return
+        if not messagebox.askyesno(
+                "Change faction",
+                f"Change your faction to {se.pretty_faction(path)}?\n\nYour standing "
+                "with the factions and any faction quests are not changed, so they may "
+                "not match. Back up your save first."):
+            return
+        text = self.run(lambda: se.set_faction(self.text, path))
+        if text is None:
+            return
+        self.text = text
+        self.refresh()
+        self.mark(True)
+        self.status.set(f"Faction changed to {se.pretty_faction(path)}  "
+                        "(press Save to write the file)")
+
+    def rename_item(self):
+        sel = self.tree.selection()
+        if not sel:
+            messagebox.showinfo("Rename Item", "Select an item in the list first.")
+            return
+        row = next((r for r in se.items(self.text) if r["id"] == sel[0]), None)
+        if row is None:
+            return
+        cls = row["class"]
+        new = simpledialog.askstring(
+            "Rename item",
+            f"Name to show for this item type everywhere in the editor "
+            f"(file name: {row['raw']}).\nLeave empty to go back to the default name.",
+            initialvalue=row["name"], parent=self)
+        if new is None:
+            return
+        new = new.strip()
+        if len(new) > 60:
+            messagebox.showerror("Can't do that", "Keep the name to 60 characters or less.")
+            return
+        if new:
+            self.item_names[cls] = new
+        else:
+            self.item_names.pop(cls, None)
+        se.set_user_item_names(self.item_names)
+        saved = save_item_names(self.item_names)
+        self.refresh()
+        self.status.set(
+            f"Items of this type are now shown as '{se.item_label(cls)}'. This only "
+            "changes the name in this editor, not in the game"
+            + ("" if saved else " (couldn't save the name next to the editor)"))
+
     # ----- world tab
     def clear_player_ui(self):
         """Empty the character and companion tabs (a world file is open, or nothing is)."""
@@ -1957,6 +2259,10 @@ class App(tk.Tk):
         self.slots_var.set("")
         self.ctree.delete(*self.ctree.get_children())
         self.fill_comp_form(None)
+        self.f_info.set("Open a .plr character save to use this tab.")
+        self.f_tree.delete(*self.f_tree.get_children())
+        self.f_faction.set("")
+        self.f_cp.delete(0, "end")
         self.set_enabled(False)
         self.mark(False)
         self.save_btn.configure(state="disabled")
@@ -1964,9 +2270,9 @@ class App(tk.Tk):
 
     def show_tabs(self, world):
         try:
-            for i, on in ((0, not world), (1, not world), (2, world)):
+            for i, on in ((0, not world), (1, not world), (2, not world), (3, world)):
                 self.nb.tab(i, state="normal" if on else "disabled")
-            self.nb.select(2 if world else 0)
+            self.nb.select(3 if world else 0)
         except Exception:
             pass
 

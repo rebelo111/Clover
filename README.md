@@ -11,6 +11,8 @@ Clover is a save editor for **Smalland: Survive the Wilds**. It opens a characte
 - **Companions:** edit stats and points, revive, add (52 creature types), duplicate, delete.
 - **Traits:** add or remove up to 3 traits per creature from a list of 23.
 - **Colors:** edit a creature's three colors, Rust gecko preset (geckos only), save your own presets.
+- **Faction:** edit your Contribution Points balance and switch between the Drustana, Lisandra, Mirmek and Skadi factions. A list shows your tier with each faction, and buttons unlock tier 2 and tier 3 (the highest) without spending points. Faction quests are not changed.
+- **Item names:** rename any item type as the editor shows it (the Coin is shown as Hoot Coin, its in-game name). Only the editor changes, not the game.
 - **World (.wld):** change the season, weather and time of day, erase every item lying on the ground, and bring back harvested resources (plants, flint, berries). See the notes below.
 - **Undo / Redo** for every change (Ctrl+Z / Ctrl+Y, up to 100 steps).
 - Learns new creatures, items and traits from any save you open.
@@ -19,7 +21,7 @@ Clover is a save editor for **Smalland: Survive the Wilds**. It opens a characte
 
 - Character `.plr` saves and world `.wld` saves can be opened. World edits are limited to the World tab: season, weather, time of day, dropped items and resources. Hives, buildings, containers and story progress cannot be edited.
 - World edits were never tested in game. All four seasons and 17 weather types (sunny, cloudy, overcast with light/mid/high precipitation, extreme events) use the game's real names, taken from the SmallandNameDumper F7 dump. Setting Summer was tested in game; how each weather looks was not. Unknown weather names are replaced by sunny weather. The time-of-day clock needs a day length and a start hour the save does not contain: set the day length, then use Calibrate with the clock you saw when you saved.
-- Creatures marked *(untested)* or *(guessed name)* may not work in game. Test on a backup.
+- Some creatures may not work in game. Test on a backup.
 - Character points per level (3) is an estimate. Creature points per level (2) was confirmed in game.
 - Made with saves from game version 2.3.1. A game update may change the save format.
 - Color changes work on various creatures but they do not work on boss creatures.
@@ -44,7 +46,7 @@ It makes a folder build with UPX off, which triggers fewer antivirus false posit
 
 ## Settings files
 
-Clover stores what it learns and your color presets in your user folder: `.smalland_editor_species.json`, `.smalland_editor_items.json`, `.smalland_editor_traits.json`, `.smalland_editor_colors.json`. Delete them any time.
+Clover stores what it learns and your color presets next to the exe (or next to `smalland_gui.py`), so they travel with it: `smalland_editor_species.json`, `smalland_editor_items.json`, `smalland_editor_traits.json`, `smalland_editor_colors.json`, `smalland_editor_world.json`, `smalland_editor_itemnames.json`. If that folder can't be written to, they go in your user folder instead. Files from an older version (with a leading dot, in your user folder or next to the exe) are copied to the new names the first time. Delete them any time.
 
 ## Disclaimer
 
