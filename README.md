@@ -22,7 +22,7 @@ Clover is a save editor for **Smalland: Survive the Wilds**. It opens a characte
 - Creatures marked *(untested)* or *(guessed name)* may not work in game. Test on a backup.
 - Character points per level (3) is an estimate. Creature points per level (2) was confirmed in game.
 - Made with saves from game version 2.3.1. A game update may change the save format.
-- Colors have only been seen on geckos.
+- Color changes work on various creatures but they do not work on boss creatures.
 
 ## Run from source
 
