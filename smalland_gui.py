@@ -566,7 +566,7 @@ def read_stats(text):
     out = {}
     for v in j["Serialize"].values():
         if isinstance(v, dict) and "Level" in v and "Attributes" in v:
-            out["level"], out["xp"] = v["Level"], v["XP"]
+            out["level"], out["xp"] = v["Level"], v.get("XP")
             for k, x in v["Attributes"].items():
                 out[k.split("_")[-1].lower()] = x
     for v in j["PlayerCharacter"]["Serialize"].values():
