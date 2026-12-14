@@ -2805,6 +2805,219 @@ def unlock_tier2(text, path):
     return unlock_tier(text, path, 2)
 
 
+# ------------------------------------------------------------------- spells
+# A character save keeps a story log ("NarrativeSaveGame": the bytes of a UE save, each
+# stored one higher, as text). Inside it is a map "MasterTaskList" of text -> number.
+# The game's spell files (SLMagicSpellData, read with FModel) each list one requirement
+# for learning the spell: a dialogue line played ("playdialoguenode_<line>") or an item
+# owned once ("item_slitem:<item>", used by Frost Shard). A spell counts as learned when
+# its entry is in that map, so unlocking a spell adds its entry. Entries are lower case.
+# Whether the game gives the spell on loading the save is not tested.
+SPELLS = (
+    ("Fire Shard", "playdialoguenode_smallfolkcorspe_spellboltfire_dialoguenode_npc_5"),
+    ("Frost Shard", "item_slitem:bpi_staff_basic"),
+    ("Poison Shard", "playdialoguenode_smallfolkcorspe_spellboltpoison_dialoguenode_npc_4"),
+    ("Poison Aura", "playdialoguenode_smallfolkcorpse_spellaurapoison_dialoguenode_player_4"),
+    ("Shockwave", "playdialoguenode_smallfolkcorpse_spellshockwave_dialoguenode_player_3"),
+    ("Meteor Storm", "playdialoguenode_smallfolkcorpse_spellmeteorstorm_dialoguenode_player_4"),
+    ("Wyrd-induced Frenzy", "playdialoguenode_smallfolkcorpse_spellfrenzy_dialoguenode_player_3"),
+    ("Heal (self)", "playdialoguenode_smallfolkcorspe_spellhealing_dialoguenode_npc_4"),
+    ("Greater Heal", "playdialoguenode_smallfolkcorpse_spellgreaterheal_dialoguenode_player_3"),
+    ("Nourish (self)", "playdialoguenode_talkingjackolantern_spell_nourishment_dialoguenode_player_8"),
+    ("Shelter (self)", "playdialoguenode_talkingjackolantern_spell_shelter_dialoguenode_player_7"),
+    ("Homecoming", "playdialoguenode_talkingjackolantern_spellhomecoming_dialoguenode_player_8"),
+    ("Wyrd Greathammer", "playdialoguenode_smallfolkcorpse_wyrdgreathammer_dialoguenode_player_3"),
+    ("Wyrd Greatsword", "playdialoguenode_smallfolkcorpse_spellwyrdgreatsword_dialoguenode_player_3"),
+)
+_NARR_RE = re.compile(r'"NarrativeSaveGame":"((?:[^"\\]|\\.)*)"')
+
+
+def _narrative(text):
+    """(start, end, bytes) of the story log string in a character save, or None."""
+    m = _NARR_RE.search(text)
+    if not m:
+        return None
+    s = json.loads('"' + m.group(1) + '"')
+    return m.start(1), m.end(1), bytes((ord(c) - 1) & 0xFF for c in s)
+
+
+def _fstr(b, p):
+    n = struct.unpack_from("<i", b, p)[0]
+    return b[p + 4:p + 4 + n - 1].decode("utf-8", "replace"), p + 4 + n
+
+
+def _task_map(b):
+    """Locate MasterTaskList: (keys, size_pos, count_pos, end_of_entries)."""
+    i = b.find(b"MasterTaskList\0")
+    if i < 4:
+        raise SystemExit("This save has no story log entries to change.")
+    _n, p = _fstr(b, i - 4)
+    typ, p = _fstr(b, p)
+    size_pos = p
+    kt, p = _fstr(b, p + 8)
+    vt, p = _fstr(b, p)
+    if typ != "MapProperty" or kt != "StrProperty" or vt != "IntProperty":
+        raise SystemExit("The story log is not in the expected format.")
+    p += 1
+    start = p
+    size = struct.unpack_from("<q", b, size_pos)[0]
+    rem, cnt = struct.unpack_from("<ii", b, p)
+    p += 8
+    keys = set()
+    for _ in range(cnt):
+        k, p = _fstr(b, p)
+        keys.add(k)
+        p += 4
+    if rem != 0 or p - start != size:
+        raise SystemExit("The story log is not in the expected format.")
+    return keys, size_pos, start + 4, p
+
+
+def spells_status(text):
+    """[(name, learned)] for every spell; all False when the save has no story log."""
+    nar = _narrative(text)
+    keys = _task_map(nar[2])[0] if nar else set()
+    return [(n, k in keys) for n, k in SPELLS]
+
+
+def unlock_spells(text, names=None):
+    """Add the story-log entries that make spells learned. names: spell names (default all).
+
+    Returns (new text, how many spells were added)."""
+    return _add_story_keys(text, [(n, k) for n, k in SPELLS if names is None or n in names],
+                           "spells")
+
+
+# Items whose story-log entry ("you have found this item") shows its crafting recipe.
+# Built from the game's item files plus the item entries seen in real saves.
+SCHEMATIC_ITEMS = (
+    "acornset_helmet1", "acornset_helmet2", "aetherintunnelkey", "albinospidereye",
+    "amphibianhide", "amphibianleather", "anthead", "antmandible", "bait_basic",
+    "bait_delicious", "bait_superb", "bait_tasty", "bark", "beearmor2_arms", "beearmor2_helmet",
+    "beearmor2_legs", "beearmor2_torso", "beehead", "beetleheart", "blackantset1_arms",
+    "blackantset1_helmet", "blackantset1_legs", "blackantset1_torso", "blackberry",
+    "blackspiderbait", "bonemace", "bones", "bottlecap", "buglymph", "buildershammer", "chitin",
+    "chitinarmor_arms", "chitinarmor_helmet", "chitinarmor_legs", "chitinarmor_torso",
+    "chitinaxe", "colonyspiderabdomen", "con_antskewer", "con_bloodpotion", "con_bloodsausage",
+    "con_boiledpoisonedmushroom", "con_dronebandage", "con_healthelixir",
+    "con_healthelixirgreater", "con_healthelixirlesser", "con_jesterbrew", "con_lichenelixir",
+    "con_lichenelixirgreater", "con_lichenelixirlesser", "con_mushroomsteak",
+    "con_poisonantidote", "con_poisonresistancebrew", "con_poisonresistancebrewlesser",
+    "con_redjerky", "con_repairkit", "con_rodentbrew", "con_simplebandage", "con_staminatonic",
+    "con_staminatonicgreater", "con_staminatoniclesser", "con_woodlandbroth", "creaturewhistle",
+    "damselflybait", "drustanaset1_arms", "drustanaset1_helmet", "drustanaset1_legs",
+    "drustanaset1_torso", "eadricusset_helmet", "eggbeedrone", "eggblackant_warrior",
+    "eggblackant_worker", "eggblackwidow", "eggbullant", "eggcockroach", "eggcolonyspider",
+    "egggecko", "egggreenbeetle", "egghornet", "eggjumpingspider", "eggladybugnocturnal",
+    "eggsawyer", "eggspider_nocturnal", "elixiroflife", "fiber", "fiberstring", "fireflyjuice",
+    "flint", "flintarrow", "flinthatchet", "flintpickaxe", "flintspear", "flintsword",
+    "foreststrawberry", "garlicleaf", "geckobait", "ghostantset1_arms", "ghostantset1_helmet",
+    "ghostantset1_legs", "ghostantset1_torso", "grasshopperbait", "grasshopperleg",
+    "grasshopperscythe", "honeycrumble", "hornetbait", "icarusset_arms", "icarusset_helmet",
+    "icarusset_legs", "icarusset_torso", "incubatedegg_beedrone",
+    "incubatedegg_blackant_warrior", "incubatedegg_blackwidow", "incubatedegg_bullant",
+    "incubatedegg_gecko", "insectegg", "insectfat", "insectsting", "insectwings", "ironingot",
+    "jumpingboots", "ladybugtravelingkit", "lisandraset1_arms", "lisandraset1_helmet",
+    "lisandraset1_legs", "lisandraset1_torso", "lizardclaw", "lubberfemur", "mandibularpickaxe",
+    "mantisset_arms", "mantisset_helmet", "mantisset_legs", "mantisset_torso", "metalpiece",
+    "mirmekset1_arms", "mirmekset1_helmet", "mirmekset1_legs", "mirmekset1_torso",
+    "mushroomedible", "mushroompoisonous", "nectar", "petal", "poisongland", "primalset1_arms",
+    "primalset1_helmet", "primalset1_legs", "primalset1_torso", "pyriteset_arms",
+    "pyriteset_helmet", "pyriteset_legs", "pyriteset_torso", "refinedchitin", "refinedwood",
+    "resin", "revivaltool", "rhinosplithorn", "roachmeat", "rodentset_arms", "rodentset_helmet",
+    "rodentset_legs", "rodentset_torso", "royalbeeset2_arms", "royalbeeset2_helmet",
+    "royalbeeset2_legs", "royalbeeset2_torso", "rufousset_helmet", "scorpiolaminateset_arms",
+    "scorpiolaminateset_helmet", "scorpiolaminateset_legs", "scorpiolaminateset_torso",
+    "scorpionbait", "screw", "seedoil", "seeds", "sentinelset1_arms", "sentinelset1_helmet",
+    "sentinelset1_legs", "sentinelset1_torso", "seta", "sharpenedwood", "shears", "silk",
+    "silkthread", "simplebow", "simpleglidingwings", "skadiset1_arms", "skadiset1_helmet",
+    "skadiset1_legs", "skadiset1_torso", "sorrelleaf", "spidereye", "spiderhead",
+    "spidermatriarchfang", "spiderset1_arms", "spiderset1_helmet", "spiderset1_legs",
+    "spiderset1_torso", "spikewall_x_wood", "stone", "stonebrick", "stonehatchet", "stonespear",
+    "summoningpebble", "tamingtrap_basic", "tamingtrap_improved", "textilepatch",
+    "travelerset_arms", "travelerset_legs", "travelerset_torso", "vanguardcold_arms",
+    "vanguardcold_legs", "vanguardcold_torso", "vanguardheat_arms", "vanguardheat_legs",
+    "vanguardheat_torso", "whiterodentset_arms", "whiterodentset_helmet", "whiterodentset_legs",
+    "whiterodentset_torso", "wiccanset1_arms", "wiccanset1_helmet", "wiccanset1_legs",
+    "wiccanset1_torso", "wood", "woodarrow", "woodclub", "woodhatchet", "wyrdweaverset_arms",
+    "wyrdweaverset_helmet", "wyrdweaverset_legs", "wyrdweaverset_torso",
+)
+
+
+# The game's real schematic items (Items/Consumables/Schematic). Using one records a
+# "consumeditem" step (name confirmed from a save where schematics were used in the game),
+# and recipes such as the Icarus armor require exactly that step.
+SCHEMATIC_CONSUMED = ("armorset_icarus", "armorset_scorpiolaminate", "cosmetic_flowers",
+                      "cosmetic_lights", "cosmetic_trophies", "cosmetic_vines",
+                      "gear_icaruswings", "metaltier", "rugs", "scorpionbait", "telsonhammer")
+
+
+# Other steps the game's recipes and building parts ask for (read from the game files):
+# talking to an NPC (dialogue steps), having placed another part, and a few named unlocks.
+UNLOCK_DIALOGUES = (
+    "Drustana_DialogueNode_Player_18", "Herne_DialogueNode_Player_9", "Kalev_DialogueNode_Player_23",
+    "Lisandra_DialogueNode_NPC_3", "Lisandra_DialogueNode_Player_16",
+    "Lore_LabArmor_DialogueNode_NPC_2", "Mirmek_DialogueNode_Player_13",
+    "Nok_DialogueNode_Quest_Deliver", "Skadi_DialogueNode_Player_8", "Skadi_Unlock_Gecko_Bait",
+    "Teodrik_DialogueNode_NPC_6", "Teodrik_DialogueNode_Player_14", "Tuhala_DialogueNode_NPC_6",
+    "Tuhala_Quest_Delivered", "Unlock_Spider_Bait",
+    "CoffinBed_DialogueNode_NPC_5", "LabWyrdweaver_DialogueNode_Player_1",
+    "Nok_DialogueNode_Player_1", "Totem_Metal_DialogueNode_Player_0",
+    "Totem_Wood_DialogueNode_Player_0", "Tuhala_DialogueNode_Player_56")
+PLACED_PARTS = ("forge", "furnace", "loom", "stonecutter", "tannery", "windmill", "workbench")
+NAMED_UNLOCKS = ("drustanabanner1", "drustanabanner2", "lisandrabanner1")
+EXTRA_ITEMS = ("acorn", "clay", "fiberstring", "stone", "wood", "bark", "ironingot", "buildershammer")
+
+
+def schematic_keys():
+    out = [("schematic " + n, "consumeditem_slitem:bpi_schematic_" + n) for n in SCHEMATIC_CONSUMED]
+    out += [("schematic item " + n, "item_slitem:bpi_schematic_" + n) for n in SCHEMATIC_CONSUMED]
+    out += [("item " + n, "item_slitem:bpi_" + n) for n in SCHEMATIC_ITEMS]
+    out += [("item " + n, "item_slitem:bpi_" + n) for n in EXTRA_ITEMS if n not in SCHEMATIC_ITEMS]
+    out += [("item enchantingtable part %d" % i, "item_slitem:bp_enchantingtable_part%d" % i)
+            for i in range(1, 5)]
+    out += [("talk " + d, "playdialoguenode_" + d.lower()) for d in UNLOCK_DIALOGUES]
+    out += [("placed " + p, "placeable_slbuildingpart:bp_" + p) for p in PLACED_PARTS]
+    out += [("unlock " + p, "unlock_slbuildingpart:bp_" + p) for p in NAMED_UNLOCKS]
+    seen, res = set(), []
+    for n, k in out:
+        if k not in seen:
+            seen.add(k); res.append((n, k))
+    return res
+
+
+def schematics_status(text):
+    """(learned, total) schematic entries present in the save's story log."""
+    nar = _narrative(text)
+    if not nar:
+        return 0, len(schematic_keys())
+    keys = _task_map(nar[2])[0]
+    return sum(1 for _n, k in schematic_keys() if k in keys), len(schematic_keys())
+
+
+def unlock_schematics(text):
+    """Add the item entries that unlock every crafting recipe. Returns (new text, added)."""
+    return _add_story_keys(text, schematic_keys(), "schematics")
+
+
+def _add_story_keys(text, want, what):
+    nar = _narrative(text)
+    if not nar:
+        raise SystemExit(f"This save has no story log, so {what} can't be unlocked in it.")
+    a, z, b = nar
+    keys, size_pos, count_pos, end = _task_map(b)
+    add = [(n, k) for n, k in want if k not in keys]
+    if not add:
+        return text, 0
+    blob = b"".join(struct.pack("<i", len(k) + 1) + k.encode() + b"\0" + struct.pack("<i", 1)
+                    for _n, k in add)
+    nb = bytearray(b[:end] + blob + b[end:])
+    struct.pack_into("<q", nb, size_pos, struct.unpack_from("<q", nb, size_pos)[0] + len(blob))
+    struct.pack_into("<i", nb, count_pos, struct.unpack_from("<i", nb, count_pos)[0] + len(add))
+    s = "".join(chr(x + 1) for x in nb)
+    return text[:a] + json.dumps(s, ensure_ascii=False)[1:-1] + text[z:], len(add)
+
+
 def resolve_faction(name, extra=None):
     if (name or "").startswith("/Game/"):
         return name
@@ -2878,6 +3091,7 @@ def main():
                        ("faction", ["file"]), ("tiers", ["file"]), ("unlocktier2", ["file", "faction"]),
                        ("unlocktier3", ["file", "faction"]),
                        ("setcp", ["file", "points"]),
+                       ("spells", ["file"]), ("unlockspells", ["file"]), ("schematics", ["file"]), ("unlockschematics", ["file"]),
                        ("setfaction", ["file", "faction"]),
                        ("erasedrops", ["file"]), ("refreshresources", ["file"]),
                        ("deltrait", ["file", "creature", "trait"]),
@@ -2889,7 +3103,7 @@ def main():
         for a in args:
             p.add_argument(a)
         if name in ("setseason", "setweather", "settime", "erasedrops", "refreshresources",
-                    "setcp", "setfaction", "unlocktier2", "unlocktier3", "set", "qty", "dur", "import", "encampment", "revive", "delcompanion",
+                    "setcp", "setfaction", "unlocktier2", "unlocktier3", "unlockspells", "unlockschematics", "set", "qty", "dur", "import", "encampment", "revive", "delcompanion",
                     "dupcompanion", "setcolor", "addtrait", "deltrait", "add",
                     "additem",
                     "delitem"):
@@ -2929,9 +3143,28 @@ def main():
     if a.cmd in world_cmds and kind != WORLD_KIND:
         raise SystemExit("That command is for world (.wld) files.")
     if a.cmd in ("faction", "tiers", "unlocktier2", "unlocktier3", "setcp",
-                  "setfaction") \
+                  "setfaction", "spells", "unlockspells", "schematics", "unlockschematics") \
             and kind != "SMALLAND_PLAYER":
         raise SystemExit("That command is for character (.plr) files.")
+    if a.cmd == "spells":
+        for n, ok in spells_status(text):
+            print(f"{n:22} {'learned' if ok else 'not learned'}")
+        return
+    if a.cmd == "unlockspells":
+        text, n = unlock_spells(text)
+        if not n:
+            return print("Every spell is already learned; nothing changed.")
+        write(a.file, kind, text, out, a.file)
+        return print(f"Unlocked {n} spell(s); saved to {out}")
+    if a.cmd == "schematics":
+        have, tot = schematics_status(text)
+        return print(f"Schematic entries in the story log: {have} of {tot}")
+    if a.cmd == "unlockschematics":
+        text, n = unlock_schematics(text)
+        if not n:
+            return print("Every schematic is already unlocked; nothing changed.")
+        write(a.file, kind, text, out, a.file)
+        return print(f"Unlocked {n} schematic entries; saved to {out}")
     if a.cmd == "faction":
         fi = faction_info(text)
         if not fi:

@@ -786,6 +786,9 @@ class App(tk.Tk):
             "Press Save afterward. Back up your save first; you lose your current "
             "spot.")).pack(side="left", padx=12)
 
+        self.build_spell_box(tab)
+        self.build_schematic_box(tab)
+
         inv = ttk.LabelFrame(tab, text="Items (double-click or select, then set)",
                              padding=8)
         inv.pack(fill="both", expand=True, pady=4)
@@ -1009,6 +1012,9 @@ class App(tk.Tk):
         for b in (self.f_cp_btn, self.f_fac_btn):
             b.configure(state="normal" if has else "disabled")
         if not on:
+            self.sp_all_btn.configure(state="disabled")
+            self.sc_btn.configure(state="disabled")
+            self.sp_one_btn.configure(state="disabled")
             self.f_tier2_btn.configure(state="disabled")
             self.f_tier3_btn.configure(state="disabled")
         self.f_faction.configure(state="readonly" if has else "disabled")
@@ -2058,6 +2064,105 @@ class App(tk.Tk):
             )).grid(row=1, column=0, columnspan=2, sticky="w", pady=(6, 0))
         self.build_tier_box(tab)
 
+    def build_spell_box(self, tab):
+        box = ttk.LabelFrame(tab, text="Spells", padding=8)
+        box.pack(fill="x", pady=4)
+        self.sp_tree = ttk.Treeview(box, columns=("spell", "status"), show="headings",
+                                    height=4, selectmode="browse")
+        for col, text, w in [("spell", "Spell", 200), ("status", "Status", 120)]:
+            self.sp_tree.heading(col, text=text)
+            self.sp_tree.column(col, width=w, anchor="w")
+        self.sp_tree.pack(fill="x")
+        row = ttk.Frame(box)
+        row.pack(fill="x", pady=(6, 0))
+        self.sp_all_btn = ttk.Button(row, text="Unlock all spells", state="disabled",
+                                     command=lambda: self.apply_unlock_spells(None))
+        self.sp_all_btn.pack(side="left")
+        self.sp_one_btn = ttk.Button(row, text="Unlock selected", state="disabled",
+                                     command=lambda: self.apply_unlock_spells("one"))
+        self.sp_one_btn.pack(side="left", padx=(6, 0))
+        ttk.Label(row, foreground="#666", wraplength=440, justify="left", text=(
+            "A spell counts as learned when its story step is in your save "
+            "(the dialogue that teaches it, or owning a basic staff for Frost Shard). "
+            "This adds those steps. Not yet tested in the game; back up first, "
+            "and you may need to reload the save.")).pack(side="left", padx=10)
+
+    def refresh_spells(self):
+        self.sp_tree.delete(*self.sp_tree.get_children())
+        on = getattr(self, "kind", None) == "SMALLAND_PLAYER"
+        try:
+            rows = se.spells_status(self.text) if on else []
+        except SystemExit:
+            rows = []
+        for n, ok in rows:
+            self.sp_tree.insert("", "end", iid=n, values=(n, "learned" if ok else "not learned"))
+        missing = any(not ok for _n, ok in rows)
+        self.sp_all_btn.configure(state="normal" if missing else "disabled")
+        self.sp_one_btn.configure(state="normal" if missing else "disabled")
+
+    def apply_unlock_spells(self, which):
+        names = None
+        if which == "one":
+            sel = self.sp_tree.selection()
+            if not sel:
+                messagebox.showinfo("Unlock spell", "Select a spell in the list first.")
+                return
+            names = [sel[0]]
+        what = names[0] if names else "every spell"
+        if not messagebox.askyesno("Unlock spells", f"Unlock {what}?\n\nThis adds the story "
+                                   "steps that teach it to your save. Back up your save first."):
+            return
+        res = self.run(lambda: se.unlock_spells(self.text, names))
+        if res is None:
+            return
+        text, n = res
+        if not n:
+            self.status.set("Those spells are already learned.")
+            return
+        self.text = text
+        self.refresh()
+        self.mark(True)
+        self.status.set(f"Unlocked {n} spell(s)  (press Save to write the file)")
+
+    def build_schematic_box(self, tab):
+        box = ttk.LabelFrame(tab, text="Recipes and structures", padding=8)
+        box.pack(fill="x", pady=4)
+        self.sc_label = ttk.Label(box, text="")
+        self.sc_label.pack(side="left")
+        self.sc_btn = ttk.Button(box, text="Unlock all recipes and structures", state="disabled",
+                                 command=self.apply_unlock_schematics)
+        self.sc_btn.pack(side="left", padx=10)
+        ttk.Label(box, foreground="#666", wraplength=380, justify="left", text=(
+            "Adds every step the game's files list for crafting recipes and building parts: "
+            "the 11 schematics, found items, NPC talks, and parts placed. Cosmetic furniture "
+            "is only partly covered. Not yet tested in the game; back up first.")).pack(side="left")
+
+    def refresh_schematics(self):
+        on = getattr(self, "kind", None) == "SMALLAND_PLAYER"
+        try:
+            have, tot = se.schematics_status(self.text) if on else (0, 0)
+        except SystemExit:
+            on, have, tot = False, 0, 0
+        self.sc_label.configure(text=f"{have} of {tot} unlocked" if on else "")
+        self.sc_btn.configure(state="normal" if on and have < tot else "disabled")
+
+    def apply_unlock_schematics(self):
+        if not messagebox.askyesno("Unlock recipes and structures", "Unlock all recipes and structures?\n\nThis adds "
+                                   "the story steps that unlock them to your save. "
+                                   "Back up your save first."):
+            return
+        res = self.run(lambda: se.unlock_schematics(self.text))
+        if res is None:
+            return
+        text, n = res
+        if not n:
+            self.status.set("All schematics are already unlocked.")
+            return
+        self.text = text
+        self.refresh()
+        self.mark(True)
+        self.status.set(f"Unlocked {n} schematic entries  (press Save to write the file)")
+
     def build_tier_box(self, tab):
         box = ttk.LabelFrame(tab, text="Where you stand with each faction", padding=8)
         box.pack(fill="x", pady=(8, 0))
@@ -2150,6 +2255,8 @@ class App(tk.Tk):
                         "(press Save to write the file)")
 
     def refresh_faction(self):
+        self.refresh_spells()
+        self.refresh_schematics()
         fi = se.faction_info(self.text)
         extra = se.factions_in_save(self.text)
         fc = se.faction_choices(extra)

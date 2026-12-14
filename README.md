@@ -9,6 +9,8 @@ Clover is a save editor for **Smalland: Survive the Wilds**. It opens a characte
 - **Character:** health, energy, food, level, XP, attributes and available points, Teleport to Encampment.
 - **Inventory:** view, edit, add (538 items) and delete items. Stacks cap at 50, 40 slots.
 - **Companions:** edit stats and points, revive, add (96 creature types), duplicate, delete.
+- **Spells:** unlock all spells (untested in game).
+- **Schematics:** unlock all crafting recipes (untested in game).
 - **Traits:** add or remove up to 3 traits per creature from a list of 23.
 - **Colors:** edit a creature's three colors, Rust gecko preset (geckos only), save your own presets.
 - **Faction:** edit your Contribution Points balance and switch between the Drustana, Lisandra, Mirmek and Skadi factions. A list shows your tier with each faction, and buttons unlock tier 2 and tier 3 (the highest) without spending points. Faction quests are not changed.
