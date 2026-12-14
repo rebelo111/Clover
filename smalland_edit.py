@@ -488,22 +488,9 @@ GAME_CREATURES = {
 }
 
 
-# Creatures the game clearly has (their abilities, eggs or nests appear in the names
-# file) but whose own class was never loaded, so its exact name has not been seen.
-# Each name below is GUESSED from the game's folder naming, e.g.
-# /Game/Pawns/Animals/Scorpion/BP_Scorpion.BP_Scorpion_C. Some guesses will be wrong
-# (the game's naming is not always regular), and the game may then ignore the
-# creature or refuse the save. They are listed because you asked for every creature.
-# To replace a guess with the real name, press F6 near that creature and import the file.
-_GUESSED = ()          # no guessed names any more: every creature below is read from the game files
-GUESSED_CREATURES = {
-    f"/Game/Pawns/Animals/{folder}/BP_{name}.BP_{name}_C":
-        {"level_key": "NLevel", "subobject": False, "assumed": True, "guessed": True}
-    for folder, name in _GUESSED}
-
 # Creature classes found on a real player's machine (names imported from the mod's dump or
 # read from saves they opened; those saves may have been edited with this tool, so how each
-# is stored is still ASSUMED). Real class paths, so they replace the guesses above.
+# is stored is still ASSUMED). Real class paths.
 # (class path, level key as read there)
 _USER_SPECIES = (
     ("SpiderNocturnal/BP_WolfSpider", "NLevel"), ("Stinkbug/BP_StinkBug", "NLevel"),
@@ -779,8 +766,8 @@ def pretty_creature(cls):
 
 
 def pretty_trait(path):
-    base = path.rsplit(".", 1)[-1]
-    return _split_words(re.sub(r"^CT_", "", base))
+    base = re.sub(r"^CT_", "", path.rsplit(".", 1)[-1])
+    return TRAIT_INFO[base][0] if base in TRAIT_INFO else _split_words(base)
 
 
 def _tamed_span(text):
@@ -838,13 +825,19 @@ def list_companions(text):
     for f in _scan(text):
         cr = json.loads(text[f["cspan"][0]:f["cspan"][1]])
         pr = json.loads(text[f["pspan"][0]:f["pspan"][1]])
-        lk = "NLevel" if "NLevel" in pr else "Level"
+        if "NLevel" in pr:
+            lk = "NLevel"
+        elif "Level" in pr:
+            lk = "Level"
+        else:       # level 1 is the default, so the game leaves the level out of the save
+            info = KNOWN_SPECIES.get(f["cls"]) or GAME_CREATURES.get(f["cls"]) or {}
+            lk = info.get("level_key", "NLevel")
         have = pr.get("Attributes", {})
         health = cr.get("Health")
         raw = pr.get(lk)
         off = 1 if lk == "NLevel" else 0
         attrs = {n: have.get(k, 0) for n, k in ANIMAL_ATTRS}
-        shown = None if raw is None else raw + off
+        shown = 1 if raw is None else raw + off
         budget = None if shown is None else CREATURE_POINTS_PER_LEVEL * (shown - 1)
         # count every attribute the creature has, not just the four we edit
         used = sum(v for v in have.values() if isinstance(v, (int, float)))
@@ -1042,16 +1035,35 @@ MAX_TRAITS = 3
 TRAIT_DIR = "/Game/Pawns/Common/CharacterTraits"
 TRAIT_PATH_RE = re.compile(r"^/Game/(?:[A-Za-z0-9_]+/)+CT_([A-Za-z0-9_]+)\.CT_\1$")
 TRAIT_IN_TEXT_RE = re.compile(r'"(/Game/(?:[A-Za-z0-9_]+/)+CT_([A-Za-z0-9_]+)\.CT_\2)"')
-# Traits seen on creatures in real saves: these paths are exactly right.
-SEEN_TRAITS = ("Bolstered", "ImprovedJump", "LikeASoftPlushie", "Metabolism",
-               "ShareTheLove", "Sturdy", "Territorial", "ThickChitin")
-# Traits the names file shows (each has its own CharacterTraits folder with a GE_CT_
-# effect) but that no save of yours has held yet. Their path is built the same way as
-# the seen ones (folder name = trait name), so it is very likely right, but untested.
-INFERRED_TRAITS = ("Bioluminescence", "DefensiveTactician", "EnhancedMetabolism",
-                   "Excavator", "FastLearner", "HealingAura", "HiddenPouch",
-                   "IncreasedInventory", "LoyalToTheEnd", "Mycologist", "Pollinator",
-                   "Scrapbug", "StinkExplosion", "SweetTooth", "TooCuteToDie")
+# Every trait in the game, read from its own data files (FModel export of
+# /Game/Pawns/Common/CharacterTraits): folder name, name as shown in game, rarity, text.
+# The path of a trait is built from its folder name, e.g. .../Sturdy/CT_Sturdy.CT_Sturdy.
+TRAIT_INFO = {
+    "Bioluminescence": ("Bioluminescense", "Common", "The companion emits a bioluminescencent light."),
+    "Bolstered": ("Bolstered", "Uncommon", "Hardened carapace, reducing damage taken."),
+    "DefensiveTactician": ("Defensive Tactician", "Legendary", "Inspires others with their will to defend their home."),
+    "EnhancedMetabolism": ("Enhanced Metabolism", "Uncommon", "Reacts well to Elixirs, increasing their effects."),
+    "Excavator": ("Excavator", "Rare", "Helps when mining some resources."),
+    "FastLearner": ("Fast Learner", "Uncommon", "Learns from its mistakes."),
+    "HealingAura": ("Healing Aura", "Legendary", "Its presence soothes every wound."),
+    "HiddenPouch": ("Hidden Pouch", "Uncommon", "Inventory slightly bigger than usual."),
+    "ImprovedJump": ("Improved Jump", "Uncommon", "Jumps higher."),
+    "IncreasedInventory": ("Increased Inventory", "Rare", "Inventory bigger than usual."),
+    "LikeASoftPlushie": ("Like a Soft Plushie", "Rare", "Unusually high body temperature."),
+    "LoyalToTheEnd": ("Loyal to the end", "Legendary", "Follows you until death, no matter what."),
+    "Metabolism": ("Metabolism", "Common", "Reacts well to Elixirs, slightly increasing their effects."),
+    "Mycologist": ("Mycologist", "Rare", "Helps when gathering fungi-based resources."),
+    "Pollinator": ("Pollinator", "Rare", "Helps when gathering plant-based resources."),
+    "Scrapbug": ("Scrapbug", "Rare", "Helps when gathering metal-based resources."),
+    "ShareTheLove": ("Share the love", "Uncommon", "Inspires others with their will to defend their home."),
+    "StinkExplosion": ("Stink Explosion", "Rare", "Has a last resort, just in case."),
+    "Sturdy": ("Sturdy", "Common", "Slightly hardened carapace."),
+    "SweetTooth": ("Sweet Tooth", "Common", "Helps when gathering sugary resources."),
+    "Territorial": ("Territorial", "Uncommon", "Really protective of their home."),
+    "ThickChitin": ("Thick Chitin", "Rare", "Hardened carapace, greatly reducing damage taken."),
+    "TooCuteToDie": ("Too Cute To Die", "Legendary", "When incapacitated there is a slight chance it recovers itself."),
+}
+GAME_TRAITS = tuple(TRAIT_INFO)
 
 
 def trait_path(folder):
@@ -1069,13 +1081,21 @@ def traits_in_save(text):
 
 def trait_choices(extra=None):
     """[(label, path, verified)] for every trait we know, sorted by name."""
-    seen = {trait_path(f) for f in SEEN_TRAITS} | set(extra or [])   # extra: from your saves
-    paths = seen | {trait_path(f) for f in INFERRED_TRAITS}
-    out = []
-    for p in paths:
-        ok = p in seen
-        out.append((pretty_trait(p) + ("" if ok else "  (untested)"), p, ok))
-    return sorted(out, key=lambda x: x[0].lower())
+    paths = {trait_path(f) for f in GAME_TRAITS} | set(extra or [])   # extra: from your saves
+    order = {"Common": 0, "Uncommon": 1, "Rare": 2, "Legendary": 3}
+
+    def key(p):
+        info = TRAIT_INFO.get(re.sub(r"^CT_", "", p.rsplit(".", 1)[-1]))
+        return (order.get(info[1], 9) if info else 9, pretty_trait(p).lower())
+
+    return [(pretty_trait(p) + (f"  ({trait_rarity(p)})" if trait_rarity(p) else ""), p, True)
+            for p in sorted(paths, key=key)]
+
+
+def trait_rarity(path):
+    """Common / Uncommon / Rare / Legendary, as the game shows it ('' if not known)."""
+    info = TRAIT_INFO.get(re.sub(r"^CT_", "", path.rsplit(".", 1)[-1]))
+    return info[1] if info else ""
 
 
 def resolve_trait(name, extra=None):
@@ -1476,11 +1496,6 @@ def add_companion(text, cls, level=1, nickname="", info=None, destination=None,
         notes.append(
             "UNVERIFIED creature name: if the game doesn't recognize it, the companion "
             "may not appear or the game may not load the save. Test on a backup.")
-    elif info.get("guessed"):
-        notes.append(
-            "UNVERIFIED creature: this name is a GUESS from the game's folder naming; "
-            "the real class may be called something else. If it is wrong, the creature "
-            "won't appear and the game may refuse to load the save. Test on a backup.")
     elif info.get("imported"):
         notes.append(
             "UNVERIFIED creature: the name comes from the game, but how this creature "
@@ -1534,11 +1549,6 @@ def species_choices(extra=None):
     """[(label, class path, info)] for every creature type we can add: those seen in
     saves, those named by the game, and any learned or imported."""
     known = dict(GAME_CREATURES)
-    have = {pretty_creature(c).lower().replace(" ", "")
-            for c in list(known) + list(KNOWN_SPECIES) + list(extra or {})}
-    for c, i in GUESSED_CREATURES.items():       # a guess never hides a real name
-        if pretty_creature(c).lower().replace(" ", "") not in have and c not in known:
-            known[c] = i
     builtin = set(known) | set(KNOWN_SPECIES)
     # names that were guessed once, reported as not working, and removed; an old copy
     # in a player's own settings file must not bring them back
@@ -1548,7 +1558,7 @@ def species_choices(extra=None):
                   if not i.get("assumed") or c not in known})
     out, seen = [], {}
     for c, i in known.items():
-        label = pretty_creature(c) + ("  (guessed name)" if i.get("guessed") else "")
+        label = pretty_creature(c)
         if label in seen:                       # one entry per name: keep the built-in one
             if c in builtin and seen[label][1] not in builtin:
                 out[out.index(seen[label])] = (label, c, i)
@@ -2799,10 +2809,6 @@ def unlock_tier(text, path, tier):
         rel.append({"Faction": path, "XP": 0, "LVL": lvl})
     val = json.dumps(rel, separators=(",", ":"), ensure_ascii=False)
     return text[:a] + _obj_set(text[a:b], "FactionRelations", val) + text[b:]
-
-
-def unlock_tier2(text, path):
-    return unlock_tier(text, path, 2)
 
 
 # ------------------------------------------------------------------- spells

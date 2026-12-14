@@ -584,6 +584,151 @@ def show_num(v):
     return str(int(v))
 
 
+# ------------------------------------------------------------------ look
+# Dark wood, moss green and gold, like the forest the game is set in.
+PALETTE = {"bg": "#2a1d12", "panel": "#3a2819", "card": "#1f150d", "text": "#f1e3c6",
+           "muted": "#b9a37c", "accent": "#6fa83a", "accent_dark": "#4f8a2a",
+           "gold": "#e3b95b", "line": "#6a4c2e", "header": "#1b120a", "plank": "#4a3320",
+           "plank_hi": "#5d4229", "bad": "#ff8a78", "good": "#97d86a"}
+
+
+def apply_theme(root):
+    """Give the plain ttk widgets a wood-and-moss look. If anything about it fails (an old
+    Tk, a missing theme) the editor simply keeps its normal look."""
+    p = PALETTE
+    try:
+        st = ttk.Style(root)
+        st.theme_use("clam")
+        root.configure(bg=p["bg"])
+        for pat, opts in (("*Listbox", {"background": p["card"], "foreground": p["text"],
+                                        "selectBackground": p["accent_dark"],
+                                        "selectForeground": "#ffffff"}),
+                          ("*Text", {"background": p["card"], "foreground": p["text"]}),
+                          ("*TCombobox*Listbox", {"background": p["card"], "foreground": p["text"],
+                                                  "selectBackground": p["accent_dark"]})):
+            for k, v in opts.items():
+                root.option_add(pat + "." + k, v)
+        base, bold = ("Segoe UI", 10), ("Segoe UI Semibold", 10)
+        st.configure(".", background=p["bg"], foreground=p["text"], font=base,
+                     bordercolor=p["line"], lightcolor=p["bg"], darkcolor=p["bg"],
+                     focuscolor=p["gold"], troughcolor=p["card"], insertcolor=p["text"])
+        st.configure("TFrame", background=p["bg"])
+        st.configure("TLabel", background=p["bg"], foreground=p["text"])
+        st.configure("TLabelframe", background=p["bg"], bordercolor=p["line"], relief="solid",
+                     borderwidth=1)
+        st.configure("TLabelframe.Label", background=p["bg"], foreground=p["gold"],
+                     font=("Georgia", 11, "bold"))
+        st.configure("TButton", padding=(12, 5), background=p["plank"], foreground=p["text"],
+                     borderwidth=1, relief="flat", bordercolor=p["line"])
+        st.map("TButton", background=[("disabled", "#2f2216"), ("pressed", p["accent_dark"]),
+                                      ("active", p["plank_hi"])],
+               foreground=[("disabled", "#7d6b50")])
+        st.configure("Accent.TButton", background=p["accent_dark"], foreground="#ffffff",
+                     font=bold, padding=(18, 5), bordercolor=p["accent"])
+        st.map("Accent.TButton", background=[("disabled", "#3b4a2a"), ("pressed", "#3d6f20"),
+                                             ("active", p["accent"])],
+               foreground=[("disabled", "#8c977c")])
+        st.configure("Nav.TButton", background=p["plank"], foreground=p["text"], anchor="w",
+                     padding=(16, 11), font=("Georgia", 11, "bold"), bordercolor=p["line"])
+        st.map("Nav.TButton", background=[("disabled", "#2f2216"), ("active", p["plank_hi"])],
+               foreground=[("disabled", "#7d6b50")])
+        st.configure("NavOn.TButton", background="#3f5a24", foreground="#ffffff", anchor="w",
+                     padding=(16, 11), font=("Georgia", 11, "bold"), bordercolor=p["accent"])
+        st.map("NavOn.TButton", background=[("active", "#4a6a2a")])
+        st.configure("Nav.TFrame", background=p["panel"])
+        st.configure("TEntry", fieldbackground=p["card"], foreground=p["text"], padding=3,
+                     bordercolor=p["line"], insertcolor=p["text"])
+        st.map("TEntry", fieldbackground=[("disabled", "#2a1f15")],
+               foreground=[("disabled", "#7d6b50")])
+        st.configure("TCombobox", fieldbackground=p["card"], foreground=p["text"], padding=3,
+                     arrowcolor=p["gold"], background=p["plank"], selectbackground=p["card"],
+                     selectforeground=p["text"])
+        st.map("TCombobox", fieldbackground=[("readonly", p["card"]), ("disabled", "#2a1f15")],
+               foreground=[("disabled", "#7d6b50")])
+        st.configure("TSpinbox", fieldbackground=p["card"], foreground=p["text"],
+                     arrowcolor=p["gold"])
+        st.configure("TCheckbutton", background=p["bg"], foreground=p["text"])
+        st.configure("TRadiobutton", background=p["bg"], foreground=p["text"])
+        st.map("TCheckbutton", background=[("active", p["bg"])])
+        st.map("TRadiobutton", background=[("active", p["bg"])])
+        st.configure("TScrollbar", background=p["plank"], troughcolor=p["card"],
+                     arrowcolor=p["gold"], bordercolor=p["line"])
+        st.configure("TNotebook", background=p["bg"], borderwidth=0)
+        st.configure("Hidden.TNotebook", background=p["bg"], borderwidth=0, tabmargins=0)
+        st.layout("Hidden.TNotebook.Tab", [])          # the side menu replaces the tabs
+        st.configure("TNotebook.Tab", padding=(16, 7), background=p["plank"],
+                     foreground=p["muted"], font=bold, borderwidth=0)
+        st.map("TNotebook.Tab", background=[("selected", p["panel"]), ("active", p["plank_hi"])],
+               foreground=[("selected", p["gold"])])
+        st.configure("Treeview", background=p["card"], fieldbackground=p["card"],
+                     foreground=p["text"], rowheight=26, bordercolor=p["line"], borderwidth=1)
+        st.map("Treeview", background=[("selected", p["accent_dark"])],
+               foreground=[("selected", "#ffffff")])
+        st.configure("Treeview.Heading", background=p["plank"], foreground=p["gold"],
+                     font=("Georgia", 10, "bold"), relief="flat", padding=(6, 5))
+        st.configure("Status.TLabel", background=p["header"], foreground=p["good"],
+                     padding=(12, 6))
+        st.configure("Header.TFrame", background=p["header"])
+        st.configure("Title.TLabel", background=p["header"], foreground=p["gold"],
+                     font=("Georgia", 26, "bold"))
+        st.configure("Subtitle.TLabel", background=p["header"], foreground=p["muted"],
+                     font=("Georgia", 11, "italic"))
+        st.configure("Chip.TLabel", background=p["panel"], foreground=p["good"],
+                     font=bold, padding=(12, 5))
+        return True
+    except Exception:
+        return False
+
+
+class ScrollFrame(ttk.Frame):
+    """A frame that scrolls when its contents are taller than the window, so nothing is
+    ever cut off. Put the widgets in .inner."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        try:
+            self.canvas = tk.Canvas(self, highlightthickness=0, borderwidth=0,
+                                    bg=PALETTE["bg"])
+            self.inner = ttk.Frame(self.canvas)      # must be a child of the canvas to show
+            self.bar = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
+            self.canvas.configure(yscrollcommand=self.bar.set)
+            self.bar.pack(side="right", fill="y")
+            self.canvas.pack(side="left", fill="both", expand=True)
+            self.win = self.canvas.create_window((0, 0), window=self.inner, anchor="nw")
+            self.inner.bind("<Configure>", lambda _e: self.canvas.configure(
+                scrollregion=self.canvas.bbox("all")))
+            self.canvas.bind("<Configure>", lambda e: self.canvas.itemconfigure(
+                self.win, width=e.width))
+            for w in (self.canvas, self.inner):     # the wheel works while the pointer is over it
+                w.bind("<Enter>", self._wheel_on)
+                w.bind("<Leave>", self._wheel_off)
+        except Exception:
+            self.inner = ttk.Frame(self)
+            self.inner.pack(fill="both", expand=True)
+
+    def _wheel_on(self, _e=None):
+        self.canvas.bind_all("<MouseWheel>", self._wheel)
+
+    def _wheel_off(self, _e=None):
+        self.canvas.unbind_all("<MouseWheel>")
+
+    def _wheel(self, e):
+        try:
+            if self.inner.winfo_reqheight() > self.canvas.winfo_height():
+                self.canvas.yview_scroll(-1 if e.delta > 0 else 1, "units")
+        except Exception:
+            pass
+
+
+def autowrap(label, container, pad=24, low=180):
+    """Keep a wrapping label as wide as its container, so its words are never cut off."""
+    try:
+        container.bind("<Configure>", lambda e: label.configure(
+            wraplength=max(low, e.width - pad)), add="+")
+    except Exception:
+        pass
+
+
 class App(tk.Tk):
     def __init__(self):
         if sys.platform == "win32":
@@ -595,8 +740,8 @@ class App(tk.Tk):
                 pass
         super().__init__()
         self.set_window_icon()
-        self.title("Smalland Save Editor")
-        self.geometry("900x900")
+        self.title("Clover - Smalland Save Editor")
+        self.geometry("960x920")
         self.minsize(820, 680)
         self.path = None
         self.kind = None
@@ -620,6 +765,7 @@ class App(tk.Tk):
         self.color_presets = load_color_presets()
         self.world_settings = load_world_settings()
         self.world_base = None
+        self.themed = apply_theme(self)
         self.build_ui()
         self.protocol("WM_DELETE_WINDOW", self.on_close)
 
@@ -698,11 +844,25 @@ class App(tk.Tk):
 
     # ------------------------------------------------------------------ UI
     def build_ui(self):
-        top = ttk.Frame(self, padding=8)
+        if self.themed:
+            head = ttk.Frame(self, style="Header.TFrame", padding=(20, 10))
+            head.pack(fill="x")
+            try:                        # the three-leaf clover, to the left of the name
+                self._logo = tk.PhotoImage(data="".join(ICON_PNGS[2]))
+                ttk.Label(head, image=self._logo, style="Title.TLabel").pack(
+                    side="left", padx=(0, 10))
+            except Exception:
+                pass
+            ttk.Label(head, text="Clover", style="Title.TLabel").pack(side="left")
+            ttk.Label(head, text="   Smalland save editor", style="Subtitle.TLabel").pack(
+                side="left", pady=(10, 0))
+            self.chip = ttk.Label(head, text="No save loaded", style="Chip.TLabel")
+            self.chip.pack(side="right")
+        top = ttk.Frame(self, padding=(12, 10, 12, 6))
         top.pack(fill="x")
         ttk.Button(top, text="Open…", command=self.open_file).pack(side="left")
-        self.save_btn = ttk.Button(top, text="Save", command=self.save,
-                                   state="disabled")
+        self.save_btn = ttk.Button(top, text="Save", command=self.save, state="disabled",
+                                   style="Accent.TButton" if self.themed else "TButton")
         self.save_btn.pack(side="left", padx=6)
         self.save_as_btn = ttk.Button(top, text="Save As…", command=self.save_as,
                                       state="disabled")
@@ -723,22 +883,41 @@ class App(tk.Tk):
         self.status = tk.StringVar(
             value="Open a .plr character save or a .wld world save to begin.")
         self.status.trace_add("write", self.status_written)
-        ttk.Label(self, textvariable=self.status, relief="sunken", anchor="w",
-                  padding=4).pack(fill="x", side="bottom")
+        if self.themed:
+            ttk.Label(self, textvariable=self.status, style="Status.TLabel",
+                      anchor="w").pack(fill="x", side="bottom")
+        else:
+            ttk.Label(self, textvariable=self.status, relief="sunken", anchor="w",
+                      padding=4).pack(fill="x", side="bottom")
 
-        self.nb = ttk.Notebook(self)
-        self.nb.pack(fill="both", expand=True, padx=8, pady=4)
+        body = ttk.Frame(self)
+        body.pack(fill="both", expand=True, padx=12, pady=(2, 6))
+        self.nav = {}
+        if self.themed:
+            nav = ttk.Frame(body, style="Nav.TFrame", padding=8)
+            nav.pack(side="left", fill="y", padx=(0, 10))
+            for i, name in enumerate(("Character", "Companions", "Faction", "Unlocks", "World")):
+                b = ttk.Button(nav, text=name, style="Nav.TButton", width=14,
+                               command=lambda i=i: self.go_tab(i))
+                b.pack(fill="x", pady=3)
+                self.nav[i] = b
+        self.nb = ttk.Notebook(body, style="Hidden.TNotebook" if self.themed else "TNotebook")
+        self.nb.pack(side="left", fill="both", expand=True)
+        self.nb.bind("<<NotebookTabChanged>>", lambda _e: self.update_nav())
         char_tab = ttk.Frame(self.nb, padding=4)
         comp_tab = ttk.Frame(self.nb, padding=4)
         self.nb.add(char_tab, text="Character")
         self.nb.add(comp_tab, text="Companions")
         faction_tab = ttk.Frame(self.nb, padding=4)
         self.nb.add(faction_tab, text="Faction")
+        unlock_tab = ttk.Frame(self.nb, padding=4)
+        self.nb.add(unlock_tab, text="Unlocks")
         world_tab = ttk.Frame(self.nb, padding=4)
         self.nb.add(world_tab, text="World")
         self.build_character_tab(char_tab)
         self.build_companion_tab(comp_tab)
         self.build_faction_tab(faction_tab)
+        self.build_unlocks_tab(unlock_tab)
         self.build_world_tab(world_tab)
         self.show_tabs(False)
 
@@ -763,13 +942,13 @@ class App(tk.Tk):
         self.avail_entry = ttk.Entry(pf, width=8)
         self.avail_entry.pack(side="left", padx=6)
         self.avail_entry.bind("<Return>", lambda e: self.apply_stats())
-        ttk.Label(pf, foreground="#666", text=(
+        ttk.Label(pf, foreground=PALETTE["muted"], text=(
             "Type a higher number to get more points; the level is raised as needed "
             "(3 points per level)")).pack(side="left")
         self.apply_btn = ttk.Button(stats, text="Apply character changes",
                                     command=self.apply_stats, state="disabled")
         self.apply_btn.grid(row=4, column=0, columnspan=2, pady=(8, 0), sticky="w")
-        ttk.Label(stats, foreground="#666", wraplength=520, justify="left", text=(
+        ttk.Label(stats, foreground=PALETTE["muted"], wraplength=520, justify="left", text=(
             "Points come from level (3 per level above level 1, estimated). An "
             "attribute can't be higher than your level, and you can't spend more "
             "points than you have.")).grid(row=4, column=2, columnspan=3,
@@ -780,14 +959,12 @@ class App(tk.Tk):
         self.enc_btn = ttk.Button(trav, text="TP to Encampment",
                                   command=self.move_to_encampment, state="disabled")
         self.enc_btn.pack(side="left")
-        ttk.Label(trav, foreground="#666", wraplength=520, justify="left", text=(
+        ttk.Label(trav, foreground=PALETTE["muted"], wraplength=520, justify="left", text=(
             "Writes a position the game rejects, so when you load it relocates you "
             "to your claimed great-tree encampment (\"You have been moved!\"). "
             "Press Save afterward. Back up your save first; you lose your current "
             "spot.")).pack(side="left", padx=12)
 
-        self.build_spell_box(tab)
-        self.build_schematic_box(tab)
 
         inv = ttk.LabelFrame(tab, text="Items (double-click or select, then set)",
                              padding=8)
@@ -854,30 +1031,36 @@ class App(tk.Tk):
         left.pack(side="left", fill="y", padx=(0, 6), pady=4)
         self.ctree = ttk.Treeview(left, columns=("name", "level", "pts", "origin", "state"),
                                   show="headings", height=16, selectmode="browse")
-        for col, text, w, anchor in [("name", "Creature", 195, "w"),
-                                     ("level", "Level", 42, "center"),
-                                     ("pts", "Points", 48, "center"),
-                                     ("origin", "Origin", 48, "center"),
-                                     ("state", "State", 46, "center")]:
+        for col, text, w, anchor in [("name", "Creature", 170, "w"),
+                                     ("level", "Level", 66, "center"),
+                                     ("pts", "Points", 74, "center"),
+                                     ("origin", "Origin", 70, "center"),
+                                     ("state", "State", 68, "center")]:
             self.ctree.heading(col, text=text)
-            self.ctree.column(col, width=w, anchor=anchor)
+            self.ctree.column(col, width=w, minwidth=w if col != "name" else 120,
+                              anchor=anchor, stretch=(col == "name"))
         self.ctree.pack(fill="both", expand=True)
         self.ctree.bind("<<TreeviewSelect>>", self.on_comp_select)
         self.add_btn = ttk.Button(left, text="Add Companion…",
                                   command=self.add_companion_dialog, state="disabled")
         self.add_btn.pack(anchor="w", pady=(8, 0))
-        self.no_comp_lbl = ttk.Label(left, foreground="#666", wraplength=270,
+        self.no_comp_lbl = ttk.Label(left, foreground=PALETTE["muted"], wraplength=270,
                                      text="No tamed creatures were found in this save.")
 
-        right = ttk.LabelFrame(tab, text="Edit companion", padding=10)
-        right.pack(side="left", fill="both", expand=True, pady=4)
+        right_box = ttk.LabelFrame(tab, text="Edit companion", padding=6)
+        right_box.pack(side="left", fill="both", expand=True, pady=4)
+        scroller = ScrollFrame(right_box)
+        scroller.pack(fill="both", expand=True)
+        right = scroller.inner
+        right.columnconfigure(1, weight=1)
         self.c_title = tk.StringVar(value="Select a creature from the list")
         ttk.Label(right, textvariable=self.c_title, font=("TkDefaultFont", 11, "bold")
                   ).grid(row=0, column=0, columnspan=2, sticky="w")
         self.c_info = tk.StringVar(value="")
-        ttk.Label(right, textvariable=self.c_info, foreground="#444", wraplength=380,
-                  justify="left").grid(row=1, column=0, columnspan=2, sticky="w",
-                                       pady=(2, 2))
+        info_lbl = ttk.Label(right, textvariable=self.c_info, foreground=PALETTE["muted"],
+                             wraplength=380, justify="left")
+        info_lbl.grid(row=1, column=0, columnspan=2, sticky="w", pady=(2, 2))
+        autowrap(info_lbl, scroller.canvas if hasattr(scroller, "canvas") else right, pad=30)
         self.c_points = tk.StringVar(value="")
         self.c_points_lbl = ttk.Label(right, textvariable=self.c_points)
         self.c_points_lbl.grid(row=2, column=0, columnspan=2, sticky="w", pady=(0, 8))
@@ -980,27 +1163,6 @@ class App(tk.Tk):
                                       command=self.duplicate_selected_companion,
                                       state="disabled")
         self.c_duplicate.pack(side="left")
-        ttk.Label(right, foreground="#666", wraplength=380, justify="left", text=(
-            "Level is shown as in the game. An attribute can't be higher than the "
-            "creature's level, and the attributes can't add up to more than 2 points "
-            "per level above level 1 (otherwise the game shows negative attribute "
-            "points). To get more available points, type a higher number: the level "
-            "is raised as needed. The list's Points column shows each creature's available "
-            "points (~ means estimated). Resilience and Bond go up to 100 (higher values are set to 100). "
-            "Revive restores health "
-            "to full, sets Resilience to 0 and clears the creature's \"down\" flag. "
-            "Bond is the save's \"OR\" value. Select a trait and press Remove trait to "
-            "take it off; Add trait is greyed out while a creature has three. Undo and Redo "
-            "(top bar, or Ctrl+Z / Ctrl+Y) step back and forward through your edits, one "
-            "step per button press, for as long as the file stays open. Duplicate "
-            "Companion makes an exact copy (same level, attributes, traits and colors) in "
-            "your party, or in a stable if the party is full. Colors are three #RRGGBB values the save "
-            "stores for a creature (only geckos have been seen with them; other "
-            "creatures may ignore them). Type a color or use Pick, then press Set colors. "
-            "Default colors removes the custom colors. Save as preset keeps the colors "
-            "shown above under a name of your choosing. Press Save to write changes to "
-            "the file.")).grid(row=row + 2, column=0, columnspan=2, sticky="w",
-                           pady=(10, 0))
 
     # ---------------------------------------------------------------- state
     def set_enabled(self, on):
@@ -1025,6 +1187,9 @@ class App(tk.Tk):
         self.dirty = dirty
         name = os.path.basename(self.path) if self.path else "No file open"
         self.file_lbl.configure(text=name + (" *" if dirty else ""))
+        if getattr(self, "chip", None) is not None:
+            self.chip.configure(text=(name + (" (unsaved)" if dirty else "")) if self.path
+                                else "No save loaded")
         ok = "normal" if self.path else "disabled"
         self.save_btn.configure(state=ok)
         self.save_as_btn.configure(state=ok)
@@ -1051,11 +1216,11 @@ class App(tk.Tk):
             self.p_points.set(f"Attribute points: {pi['free']} (over budget by "
                               f"{-pi['free']}; lower an attribute or raise the level)  "
                               "[estimated]")
-            self.p_points_lbl.configure(foreground="#c00000")
+            self.p_points_lbl.configure(foreground=PALETTE["bad"])
         else:
             self.p_points.set(f"Attribute points: {pi['free']} available "
                               f"({pi['used']} of {pi['budget']} used)  [estimated]")
-            self.p_points_lbl.configure(foreground="#1a7f1a")
+            self.p_points_lbl.configure(foreground=PALETTE["good"])
         sel = self.tree.selection()
         self.tree.delete(*self.tree.get_children())
         for r in se.items(self.text):
@@ -1067,7 +1232,7 @@ class App(tk.Tk):
             self.tree.selection_set(sel[0])
         used = se.inventory_count(self.text)
         self.slots_var.set(f"Inventory: {used} / {se.INVENTORY_SLOTS} slots used")
-        self.slots_lbl.configure(foreground="#c00000" if used >= se.INVENTORY_SLOTS
+        self.slots_lbl.configure(foreground=PALETTE["bad"] if used >= se.INVENTORY_SLOTS
                                  else "#000000")
         self.refresh_companions()
 
@@ -1414,7 +1579,7 @@ class App(tk.Tk):
         ttk.Label(frm, text="Or internal name:").grid(row=4, column=0, sticky="w", pady=4)
         custom = ttk.Entry(frm, width=40)
         custom.grid(row=4, column=1, sticky="w", padx=8)
-        ttk.Label(frm, foreground="#666", wraplength=420, justify="left", text=(
+        ttk.Label(frm, foreground=PALETTE["muted"], wraplength=420, justify="left", text=(
             "The list holds every item the game has reported, including ones you can't "
             "normally get. Items marked (internal) are game helpers (base classes, test "
             "items, eggs being incubated) and may not work in an inventory. Only "
@@ -1576,11 +1741,11 @@ class App(tk.Tk):
             elif free < 0:
                 self.c_points.set(f"Attribute points: {free} (over budget by {-free}; "
                                   f"lower an attribute or raise the level){est}")
-                self.c_points_lbl.configure(foreground="#c00000")
+                self.c_points_lbl.configure(foreground=PALETTE["bad"])
             else:
                 self.c_points.set(f"Attribute points: {free} available "
                                   f"({comp['points_used']} of {budget} used){est}")
-                self.c_points_lbl.configure(foreground="#1a7f1a")
+                self.c_points_lbl.configure(foreground=PALETTE["good"])
         else:
             self.c_title.set("Select a creature from the list")
             self.c_info.set("")
@@ -1655,10 +1820,8 @@ class App(tk.Tk):
         ttk.Label(frm, text="Or internal name:").grid(row=2, column=0, sticky="w", pady=4)
         custom = ttk.Entry(frm, width=44)
         custom.grid(row=2, column=1, sticky="w", padx=8)
-        ttk.Label(frm, foreground="#666", wraplength=420, justify="left", text=(
-            "The list holds every trait the game has reported. Traits marked (untested) "
-            "have a name built from the game's folder naming and have not been seen on a "
-            "creature yet, so the game might ignore them. A creature can have up to "
+        ttk.Label(frm, foreground=PALETTE["muted"], wraplength=420, justify="left", text=(
+            "The list holds all 23 traits found in the game's own files. A creature can have up to "
             f"{se.MAX_TRAITS} traits and no repeats. To add a trait that isn't listed, "
             "type its internal name, e.g. " + se.trait_path("Sturdy") + ". Back up your "
             "save first.")).grid(row=3, column=0, columnspan=2, sticky="w", pady=(8, 0))
@@ -1893,7 +2056,7 @@ class App(tk.Tk):
         ttk.Label(frm, text="Or internal name:").grid(row=1, column=0, sticky="w", pady=4)
         custom = ttk.Entry(frm, width=45)
         custom.grid(row=1, column=1, sticky="w", padx=8)
-        ttk.Label(frm, foreground="#666", text=(
+        ttk.Label(frm, foreground=PALETTE["muted"], text=(
             "(optional, overrides the list, e.g. /Game/Pawns/Animals/Gecko/BP_Gecko."
             "BP_Gecko_C)")).grid(row=2, column=1, sticky="w", padx=8)
         ttk.Label(frm, text="Level:").grid(row=3, column=0, sticky="w", pady=4)
@@ -1932,7 +2095,7 @@ class App(tk.Tk):
             text=f"Party ({party_n}/{se.MAX_PARTY} active)" + ("  - full" if full else ""),
             state="disabled" if full else "normal").pack(anchor="w")
         ttk.Radiobutton(box, text="Stable", variable=dest, value="stable").pack(anchor="w")
-        ttk.Label(frm, foreground="#666", wraplength=380, justify="left", text=(
+        ttk.Label(frm, foreground=PALETTE["muted"], wraplength=380, justify="left", text=(
             f"Only {se.MAX_PARTY} companions can follow you at once, so extras go in a "
             "stable. The game also limits your party by a 100-point budget (stronger "
             "creatures cost more), so a new companion may not be allowed to follow you "
@@ -2045,7 +2208,7 @@ class App(tk.Tk):
         self.f_cp_btn = ttk.Button(cp, text="Set points", command=self.apply_cp,
                                    state="disabled")
         self.f_cp_btn.grid(row=0, column=2)
-        ttk.Label(cp, foreground="#666", wraplength=560, justify="left", text=(
+        ttk.Label(cp, foreground=PALETTE["muted"], wraplength=560, justify="left", text=(
             "The balance you have to spend with your faction (whole numbers, 0 to "
             f"{se.MAX_CP:,}). The game only reads it when you load the save.")
                   ).grid(row=1, column=0, columnspan=3, sticky="w", pady=(6, 0))
@@ -2057,18 +2220,22 @@ class App(tk.Tk):
         self.f_fac_btn = ttk.Button(fac, text="Change faction",
                                     command=self.apply_faction, state="disabled")
         self.f_fac_btn.grid(row=0, column=1)
-        ttk.Label(fac, foreground="#666", wraplength=560, justify="left", text=(
+        ttk.Label(fac, foreground=PALETTE["muted"], wraplength=560, justify="left", text=(
             "Only the faction you are in is changed. Your standing with each faction "
             "and any faction quests or unlocks are not touched (their format isn't "
             "known), so after switching they may not match. Back up your save first."
             )).grid(row=1, column=0, columnspan=2, sticky="w", pady=(6, 0))
         self.build_tier_box(tab)
 
+    def build_unlocks_tab(self, tab):
+        self.build_schematic_box(tab)
+        self.build_spell_box(tab)
+
     def build_spell_box(self, tab):
         box = ttk.LabelFrame(tab, text="Spells", padding=8)
         box.pack(fill="x", pady=4)
         self.sp_tree = ttk.Treeview(box, columns=("spell", "status"), show="headings",
-                                    height=4, selectmode="browse")
+                                    height=14, selectmode="browse")
         for col, text, w in [("spell", "Spell", 200), ("status", "Status", 120)]:
             self.sp_tree.heading(col, text=text)
             self.sp_tree.column(col, width=w, anchor="w")
@@ -2081,7 +2248,7 @@ class App(tk.Tk):
         self.sp_one_btn = ttk.Button(row, text="Unlock selected", state="disabled",
                                      command=lambda: self.apply_unlock_spells("one"))
         self.sp_one_btn.pack(side="left", padx=(6, 0))
-        ttk.Label(row, foreground="#666", wraplength=440, justify="left", text=(
+        ttk.Label(row, foreground=PALETTE["muted"], wraplength=440, justify="left", text=(
             "A spell counts as learned when its story step is in your save "
             "(the dialogue that teaches it, or owning a basic staff for Frost Shard). "
             "This adds those steps. Not yet tested in the game; back up first, "
@@ -2132,7 +2299,7 @@ class App(tk.Tk):
         self.sc_btn = ttk.Button(box, text="Unlock all recipes and structures", state="disabled",
                                  command=self.apply_unlock_schematics)
         self.sc_btn.pack(side="left", padx=10)
-        ttk.Label(box, foreground="#666", wraplength=380, justify="left", text=(
+        ttk.Label(box, foreground=PALETTE["muted"], wraplength=380, justify="left", text=(
             "Adds every step the game's files list for crafting recipes and building parts: "
             "the 11 schematics, found items, NPC talks, and parts placed. Cosmetic furniture "
             "is only partly covered. Not yet tested in the game; back up first.")).pack(side="left")
@@ -2185,7 +2352,7 @@ class App(tk.Tk):
                                       state="disabled")
         self.f_tier3_btn.pack(side="left", padx=(6, 0))
         self.f_tree.bind("<<TreeviewSelect>>", lambda e: self.refresh_tier_buttons())
-        ttk.Label(row, foreground="#666", wraplength=440, justify="left", text=(
+        ttk.Label(row, foreground=PALETTE["muted"], wraplength=440, justify="left", text=(
             "Select a faction, then press a button. No contribution points are "
             "taken. Tier 3 is the highest, so both buttons are greyed out there. "
             "A faction you haven't joined has not been tested.")).pack(side="left",
@@ -2375,13 +2542,33 @@ class App(tk.Tk):
         self.save_btn.configure(state="disabled")
         self.save_as_btn.configure(state="disabled")
 
-    def show_tabs(self, world):
+    def go_tab(self, i):
         try:
-            for i, on in ((0, not world), (1, not world), (2, not world), (3, world)):
-                self.nb.tab(i, state="normal" if on else "disabled")
-            self.nb.select(3 if world else 0)
+            self.nb.select(i)
         except Exception:
             pass
+        self.update_nav()
+
+    def update_nav(self):
+        """Light up the side-menu button of the page being shown."""
+        try:
+            cur = self.nb.index("current")
+        except Exception:
+            cur = 0
+        for i, b in self.nav.items():
+            b.configure(style="NavOn.TButton" if i == cur else "Nav.TButton")
+
+    def show_tabs(self, world):
+        try:
+            for i, on in ((0, not world), (1, not world), (2, not world), (3, not world),
+                          (4, world)):
+                self.nb.tab(i, state="normal" if on else "disabled")
+                if i in self.nav:
+                    self.nav[i].configure(state="normal" if on else "disabled")
+            self.nb.select(4 if world else 0)
+        except Exception:
+            pass
+        self.update_nav()
 
     def build_world_tab(self, tab):
         box = ttk.LabelFrame(tab, text="World", padding=8)
@@ -2454,7 +2641,7 @@ class App(tk.Tk):
         ttk.Label(clean, text="Brings back harvested plants, flint and berries. Hives, "
                   "doors and buildings are kept.").grid(row=1, column=1, sticky="w", padx=8)
 
-        ttk.Label(tab, justify="left", wraplength=840, foreground="#555555", text=(
+        ttk.Label(tab, justify="left", wraplength=840, foreground=PALETTE["muted"], text=(
             "All four seasons and the weather names are the game's real ones (from the "
             "SmallandNameDumper F7 dump). Summer was tested in game; what each weather "
             "looks like was not. An unknown typed weather name is replaced by sunny "
