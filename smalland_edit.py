@@ -544,7 +544,7 @@ ITEM_INFO = {
 
 
 # Extra name overrides (none are needed now; ITEM_INFO above holds the game's names).
-# Your own renames (made in the Items list) are loaded into USER_ITEM_NAMES by the GUI.
+# Your own renames (made in the Inventory list) are loaded into USER_ITEM_NAMES by the GUI.
 BUILTIN_ITEM_NAMES = {}
 USER_ITEM_NAMES = {}
 
@@ -575,7 +575,7 @@ def items(text):
             i = str(it["Id"])
             d = S.get(i, {})
             raw = re.sub(r"^BPI_|_C$", "", it["Class"].rsplit(".", 1)[-1])
-            name = custom_item_name(it["Class"]) or raw
+            name = item_label(it["Class"])
             rows.append({"id": i, "name": name, "raw": raw, "class": it["Class"],
                          "where": where,
                          "qty": d.get("Quantity"), "dur": d.get("Durability")})

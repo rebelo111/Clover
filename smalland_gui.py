@@ -874,8 +874,6 @@ class App(tk.Tk):
         self.bind("<Control-z>", self.undo)
         self.bind("<Control-y>", self.redo)
         self.bind("<Control-Shift-Z>", self.redo)
-        ttk.Button(top, text="Import names…", command=self.import_names).pack(
-            side="left", padx=(12, 0))
         self.file_lbl = ttk.Label(top, text="No file open")
         self.file_lbl.pack(side="left", padx=12)
 
@@ -966,7 +964,7 @@ class App(tk.Tk):
             "spot.")).pack(side="left", padx=12)
 
 
-        inv = ttk.LabelFrame(tab, text="Items (double-click or select, then set)",
+        inv = ttk.LabelFrame(tab, text="Inventory",
                              padding=8)
         inv.pack(fill="both", expand=True, pady=4)
         cols = ("id", "item", "where", "qty", "dur")
@@ -1233,7 +1231,7 @@ class App(tk.Tk):
         used = se.inventory_count(self.text)
         self.slots_var.set(f"Inventory: {used} / {se.INVENTORY_SLOTS} slots used")
         self.slots_lbl.configure(foreground=PALETTE["bad"] if used >= se.INVENTORY_SLOTS
-                                 else "#000000")
+                                 else PALETTE["gold"])
         self.refresh_companions()
 
     def learn(self, text):
@@ -1261,58 +1259,6 @@ class App(tk.Tk):
         if newi:
             self.learned_items = sorted(set(self.learned_items) | newi)
             save_items(self.learned_items)
-
-    def import_names(self):
-        path = filedialog.askopenfilename(
-            title="Choose smalland_names.txt (or a UE4SS object dump)",
-            filetypes=[("Text files", "*.txt"), ("All files", "*.*")])
-        if not path:
-            return
-        try:
-            with open(path, encoding="utf-8", errors="replace") as f:
-                text = f.read()
-        except OSError as e:
-            messagebox.showerror("Couldn't read file", str(e))
-            return
-        creatures, items = se.names_from_text(text)
-        new_c = [c for c in creatures
-                 if c not in se.KNOWN_SPECIES and c not in se.GAME_CREATURES
-                 and c not in self.learned]
-        new_i = [i for i in items
-                 if i not in se.KNOWN_ITEMS and i not in se.EXTRA_ITEMS
-                 and i not in self.learned_items]
-        seas, weas = se.world_names_from_text(text)
-        new_s = sorted(p for p in seas if p not in
-                       {c[1] for c in se.season_choices(self.world_settings["seasons"]) if c[2]})
-        new_w = sorted(p for p in weas if p not in
-                       {c[1] for c in se.weather_choices(self.world_settings["weathers"]) if c[2]})
-        if new_s or new_w:
-            self.world_settings["seasons"] = sorted(set(self.world_settings["seasons"]) | set(new_s))
-            self.world_settings["weathers"] = sorted(set(self.world_settings["weathers"]) | set(new_w))
-            save_world_settings(self.world_settings)
-            if self.kind == se.WORLD_KIND and self.text is not None:
-                self.refresh_world()
-        for c in new_c:
-            self.learned[c] = dict(se.CUSTOM_INFO, imported=True)
-        if new_c:
-            save_species(self.learned)
-        if new_i:
-            self.learned_items = sorted(set(self.learned_items) | set(new_i))
-            save_items(self.learned_items)
-        found = f"{len(creatures)} creature and {len(items)} item names"
-        wnote = (f"\n\nNew seasons: {len(new_s)}\nNew weathers: {len(new_w)}"
-                 if (seas or weas) else "")
-        self.status.set(f"Imported names: found {found}; {len(new_c)} new creatures, "
-                        f"{len(new_i)} new items"
-                        + (f", {len(new_s)} seasons, {len(new_w)} weathers" if (seas or weas) else "")
-                        + ".")
-        messagebox.showinfo(
-            "Names imported",
-            f"Found {found} in that file.\n\nNew creatures: {len(new_c)}\nNew items: "
-            f"{len(new_i)}{wnote}\n\nThey now appear in the Add Companion and Add Item lists "
-            "(and the World tab for seasons and weather). These are real names from the "
-            "game, but how each creature is saved is assumed until you open a save that "
-            "contains one.")
 
     def run(self, fn):
         """Run an edit, turning the editor's error exits into dialogs."""
@@ -2642,8 +2588,7 @@ class App(tk.Tk):
                   "doors and buildings are kept.").grid(row=1, column=1, sticky="w", padx=8)
 
         ttk.Label(tab, justify="left", wraplength=840, foreground=PALETTE["muted"], text=(
-            "All four seasons and the weather names are the game's real ones (from the "
-            "SmallandNameDumper F7 dump). Summer was tested in game; what each weather "
+            "All four seasons and the weather names are the game's real ones. Summer was tested in game; what each weather "
             "looks like was not. An unknown typed weather name is replaced by sunny "
             "weather. Close the game and back up your world before saving. Every change can "
             "be undone with Undo.")).pack(
@@ -2787,8 +2732,8 @@ class App(tk.Tk):
                 "Untested weather name",
                 f"'{se.pretty_world_asset(path)}' has never been seen in a real world save. "
                 "When a made-up weather name was tried, the game replaced it with its "
-                "default sunny weather. Use a name from the SmallandNameDumper F7 dump "
-                "(Import names) for a real one.\n\nContinue anyway?"):
+                "default sunny weather. Pick a name from the list for a real one."
+                "\n\nContinue anyway?"):
             return
         self.world_edit(lambda t: se.set_weather(t, path, minutes),
                         f"Weather set to {se.pretty_world_asset(path)} for "
