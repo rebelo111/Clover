@@ -845,6 +845,11 @@ GAME_CREATURES = {
         {"level_key": "NLevel", "subobject": False, "assumed": True},
     "/Game/Pawns/Animals/BlueTit_Domesticated/BP_BlueTit_Domesticated.BP_BlueTit_Domesticated_C":
         {"level_key": "NLevel", "subobject": False, "assumed": True},
+    # Boss bird: named by the game's Rufous Mother Boss hive; its blueprint file is not in the game's paks.
+    "/Game/Pawns/Animals/RufousBelliedTit/BP_RufousBelliedTit.BP_RufousBelliedTit_C":
+        {"level_key": "NLevel", "subobject": False, "assumed": True},
+    "/Game/Pawns/Animals/RufousBelliedTitChick/BP_RufousBelliedTitChick.BP_RufousBelliedTitChick_C":
+        {"level_key": "NLevel", "subobject": False, "assumed": True},
     "/Game/Pawns/Animals/Butterfly/BP_Butterfly.BP_Butterfly_C":
         {"level_key": "NLevel", "subobject": False, "assumed": True},
     "/Game/Pawns/Animals/Dragonfly/BP_Damselfly.BP_Damselfly_C":
@@ -1055,6 +1060,8 @@ CREATURE_NAMES = {
     "/Game/Pawns/Animals/Bee_Drone/BP_BeeDrone.BP_BeeDrone_C": "Bee Drone",
     "/Game/Pawns/Animals/BlackHornet/BP_BlackHornet.BP_BlackHornet_C": "Black Hornet",
     "/Game/Pawns/Animals/BlueTit_Domesticated/BP_BlueTit_Domesticated.BP_BlueTit_Domesticated_C": "Blue Tit",
+    "/Game/Pawns/Animals/RufousBelliedTit/BP_RufousBelliedTit.BP_RufousBelliedTit_C": "Rufous Bellied Tit",
+    "/Game/Pawns/Animals/RufousBelliedTitChick/BP_RufousBelliedTitChick.BP_RufousBelliedTitChick_C": "Rufous Bellied Tit Chick",
     "/Game/Pawns/Animals/Butterfly/BP_Butterfly.BP_Butterfly_C": "Butterfly",
     "/Game/Pawns/Animals/Cicada/BP_Cicada.BP_Cicada_C": "Cicada",
     "/Game/Pawns/Animals/Cockroach/BP_Cockroach.BP_Cockroach_C": "Cockroach",

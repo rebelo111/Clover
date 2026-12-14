@@ -42,7 +42,7 @@ or double-click `run_editor.bat`. The command-line version is `smalland_edit.py`
 
 1. Install Python 3 from python.org (tick "Add Python to PATH", keep "tcl/tk and IDLE").
 2. Double-click `build_clover.bat`.
-3. You get `dist\Clover\Clover.exe` and `dist\Clover.zip`.
+3. You get `dist\Clover\Clover.exe` and `Clover.zip` (next to `dist`, not inside it).
 
 It makes a folder build with UPX off, which triggers fewer antivirus false positives than a single-file exe. If a scanner still flags it, report a false positive to that vendor.
 
