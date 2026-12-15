@@ -3293,6 +3293,9 @@ def unlock_spells(text, names=None):
 # Items whose story-log entry ("you have found this item") shows its crafting recipe.
 # Built from the game's item files plus the item entries seen in real saves.
 SCHEMATIC_ITEMS = (
+    "reishimushroom", "ironwood", "bluetitegg", "cp_bishop_black", "cp_knight_white", "cp_pawn_black", "cp_bishop_white", "cp_knight_black", "cp_king_white", "cp_queen_white", "cp_pawn_white", "cp_queen_black", "cp_rook_white", "cp_king_black", "cp_rook_black", "ts_03", "ts_01", "ts_02", "ts_05", "ts_04", "crystalshard_winter", "crystalshard_summer", "crystalshard_autumn", "crystalshard_spring", "tc_yellow", "tc_blue", "tc_orange", "tc_red", "tc_green",
+    "bonefragments", "waspqueenhead", "serratedchitin", "mousefurwhite", "mousefur",
+    "blooddrop", "lichenpulp", "lichen",
     "acornset_helmet1", "acornset_helmet2", "aetherintunnelkey", "albinospidereye",
     "amphibianhide", "amphibianleather", "anthead", "antmandible", "bait_basic",
     "bait_delicious", "bait_superb", "bait_tasty", "bark", "beearmor2_arms", "beearmor2_helmet",
@@ -3357,6 +3360,8 @@ SCHEMATIC_CONSUMED = ("armorset_icarus", "armorset_scorpiolaminate", "cosmetic_f
 # Other steps the game's recipes and building parts ask for (read from the game files):
 # talking to an NPC (dialogue steps), having placed another part, and a few named unlocks.
 UNLOCK_DIALOGUES = (
+    "Yuletide_Santa_DialogueNode_NPC_12", "Lisandra_DialogueNode_Player_33", "Geologist_DialogueNode_Player_59", "Herne_Onboarding_DialogueNode_Player_3", "Drustana_DialogueNode_Player_25", "Mirmek_DialogueNode_Player_18", "Ludvig_DialogueNode_Player_30", "Totem_Stone_DialogueNode_Player_0", "Totem_Twigs_DialogueNode_Player_0",
+    "HangingSkeleton_DialogueNode_NPC_2", "Tuhala_DialogueNode_NPC_25", "Granger_DialogueNode_Player_27",
     "Drustana_DialogueNode_Player_18", "Herne_DialogueNode_Player_9", "Kalev_DialogueNode_Player_23",
     "Lisandra_DialogueNode_NPC_3", "Lisandra_DialogueNode_Player_16",
     "Lore_LabArmor_DialogueNode_NPC_2", "Mirmek_DialogueNode_Player_13",
@@ -3367,7 +3372,8 @@ UNLOCK_DIALOGUES = (
     "Nok_DialogueNode_Player_1", "Totem_Metal_DialogueNode_Player_0",
     "Totem_Wood_DialogueNode_Player_0", "Tuhala_DialogueNode_Player_56")
 PLACED_PARTS = ("forge", "furnace", "loom", "stonecutter", "tannery", "windmill", "workbench")
-NAMED_UNLOCKS = ("drustanabanner1", "drustanabanner2", "lisandrabanner1")
+NAMED_UNLOCKS = ("drustanabanner1", "drustanabanner2", "lisandrabanner1",
+                 "lamppost_yuletide_pole", "lamppost_yuletide_base", "lamppost_yuletide_lamp", "lamppost_pole2", "lamppost_pole3", "lisandrabanner2", "woventwigsbat", "mirmekbanner2", "mirmekbanner1", "toycar_a", "toycar_f", "toycar_b", "statue_mirmek", "statue_skadi", "statue_drustana", "statue_lisandra", "skadibanner1", "skadibanner2")
 UNLOCK_EXTRA_ITEMS = ("acorn", "clay", "fiberstring", "stone", "wood", "bark", "ironingot", "buildershammer")
 
 
