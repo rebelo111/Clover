@@ -1,5 +1,7 @@
 # Clover - Smalland save editor
 
+VirusTotal: https://www.virustotal.com/gui/file/304f26953c8e8f067e1c3046040bf3205b34cdfbfa3bb48dfa3de9f10fa77294?nocache=1
+
 Clover is a save editor for **Smalland: Survive the Wilds**. It opens a character save (`.plr`) in a simple window and lets you edit your stats, inventory and tamed creatures, then write the save back.
 
 **Single-player only. Close the game and back up your save before editing.**
