@@ -14,7 +14,9 @@ import json
 import os
 import re
 import sys
+import base64
 import tkinter as tk
+import zipfile
 from tkinter import colorchooser, filedialog, messagebox, simpledialog, ttk
 
 import smalland_edit as se
@@ -680,6 +682,232 @@ def apply_theme(root):
         return False
 
 
+ICON_ZIP = "clover_icons.zip"       # item pictures, next to the editor (optional)
+
+
+def _norm_name(text):
+    return re.sub(r"[^a-z0-9]", "", text.lower())
+
+
+ICON_ALIASES = {"grenadebase": "stinkbomb"}        # Grenade Base uses the Stink Bomb data/icon
+
+
+class IconStore:
+    """Item pictures from clover_icons.zip. Everything about it is optional: with no zip
+    (or a broken one) the grid shows coloured tiles with the item's initials instead."""
+
+    def __init__(self):
+        self.index = {}
+        self.names = {}
+        self.zf = None
+        self.cache = {}
+        try:
+            cands = []
+            mp = getattr(sys, "_MEIPASS", None)
+            if mp:
+                cands.append(os.path.join(mp, ICON_ZIP))
+            base = _app_dir()
+            cands += [os.path.join(base, ICON_ZIP), os.path.join(base, "_internal", ICON_ZIP)]
+            for c in cands:
+                if os.path.isfile(c):
+                    self.zf = zipfile.ZipFile(c)
+                    self.index = json.loads(self.zf.read("index.json").decode("utf-8"))
+                    for n in self.zf.namelist():
+                        if n.endswith(".png"):
+                            self.names[_norm_name(n[:-4])] = n[:-4]
+                    break
+        except Exception:
+            self.zf = None
+            self.index = {}
+
+    def key_for(self, cls):
+        if cls in self.index:
+            return self.index[cls]
+        base = re.sub(r"^BPI_|_C$", "", cls.rsplit(".", 1)[-1])
+        n = _norm_name(base)
+        n = ICON_ALIASES.get(n, n)                      # items that borrow another item's icon
+        egg = re.match(r"^Egg_?(\w+)$", base)          # Egg_Gecko -> IncubatedEgg_Gecko
+        extra = (_norm_name("IncubatedEgg_" + egg.group(1)),) if egg else ()
+        for cand in (n, _norm_name(re.sub(r"^Con_", "", base))) + extra + (
+                     n.replace("crystallized", "crystalized"),
+                     n.replace("crystalized", "crystallized")):
+            for tail in ("", "1", "2", "3"):          # some icon files end in _1, _2...
+                if cand + tail in self.names:
+                    return self.names[cand + tail]
+        return None
+
+    def get(self, cls):
+        """A tk.PhotoImage for the item type, or None."""
+        key = self.key_for(cls)
+        if not key or self.zf is None:
+            return None
+        if key not in self.cache:
+            try:
+                data = base64.b64encode(self.zf.read(key + ".png")).decode("ascii")
+                self.cache[key] = tk.PhotoImage(data=data)
+            except Exception:
+                self.cache[key] = None
+        return self.cache[key]
+
+
+GRID_COLS = 8
+SLOT = 64
+VIEW_H = 300             # the grid is as tall as its slots, up to this; it scrolls past that
+
+
+class InventoryGrid:
+    """The inventory as a grid of item pictures. Click a slot to select it (the quantity
+    box, Delete and Rename work on it); click an empty slot to add an item."""
+
+    def __init__(self, app, parent):
+        self.app = app
+        self.icons = IconStore()
+        self.rows = {}              # item id -> row dict
+        self.hit = []               # (x0, y0, x1, y1, item id or None)
+        self.selected = None
+        self.hover = tk.StringVar(value="")
+        self.wrap = ttk.Frame(parent)
+        self.slot = SLOT
+        self.last_rows = []
+        self.canvas = tk.Canvas(self.wrap, width=GRID_COLS * SLOT + 8, height=VIEW_H,
+                                bg=PALETTE["card"], highlightthickness=1,
+                                highlightbackground=PALETTE["line"], takefocus=1)
+        self.bar = ttk.Scrollbar(self.wrap, orient="vertical", command=self.canvas.yview)
+        self.canvas.configure(yscrollcommand=self.bar.set)
+        self.canvas.pack(side="left", fill="both", expand=True)
+        self.bar.pack(side="left", fill="y")
+        self.canvas.bind("<Configure>", self.on_size)
+        self.canvas.bind("<MouseWheel>", lambda e: self.canvas.yview_scroll(
+            -1 if e.delta > 0 else 1, "units"))
+        self.canvas.bind("<Button-1>", self.on_click)
+        self.canvas.bind("<Double-Button-1>", self.on_double)
+        self.canvas.bind("<Motion>", self.on_motion)
+        self.canvas.bind("<Leave>", lambda e: self.hover.set(""))
+        self.canvas.bind("<Delete>", lambda e: self.app.delete_selected_item())
+
+    def fit(self, width, height, rows):
+        """Slot size that makes the whole grid fit the panel."""
+        n_inv = max(se.INVENTORY_SLOTS, len([r for r in rows if r["where"] == "inventory"]))
+        n_eq = len([r for r in rows if r["where"] == "equipped"])
+        need = (n_inv + GRID_COLS - 1) // GRID_COLS + 0.7
+        if n_eq:
+            need += (n_eq + GRID_COLS - 1) // GRID_COLS + 0.4
+        w = max(1, width - 8)
+        return max(48, min(int(min(w // GRID_COLS, (height - 10) // need)), 120))
+
+    def on_size(self, e):
+        """Grow or shrink the slots so the whole grid fills the panel."""
+        try:
+            new = self.fit(e.width, e.height, self.last_rows)
+            if new != self.slot:
+                self.slot = new
+                self.draw(self.last_rows, self.selected)
+        except Exception:
+            pass
+
+    def slot_at(self, x, y):
+        for x0, y0, x1, y1, iid in self.hit:
+            if x0 <= x < x1 and y0 <= y < y1:
+                return iid, (x0, y0, x1, y1)
+        return None, None
+
+    def _y(self, e):
+        try:
+            return self.canvas.canvasy(e.y)       # the grid may be scrolled
+        except Exception:
+            return e.y
+
+    def on_click(self, e):
+        try:
+            self.canvas.focus_set()
+        except Exception:
+            pass
+        iid, box = self.slot_at(e.x, self._y(e))
+        if box is None:
+            return
+        if iid is None:
+            if self.app.add_item_btn.cget("state") != "disabled":
+                self.app.add_item_dialog()
+            return
+        self.app.select_item(iid)
+
+    def on_double(self, e):
+        iid, _ = self.slot_at(e.x, self._y(e))
+        if iid is not None:
+            self.app.val_entry.focus_set()
+
+    def on_motion(self, e):
+        iid, box = self.slot_at(e.x, self._y(e))
+        r = self.rows.get(iid)
+        if r is None:
+            self.hover.set("Empty slot - click to add an item" if box else "")
+            return
+        bits = [r["name"]]
+        if r["qty"] is not None:
+            bits.append("x" + show_num(r["qty"]))
+        if r["dur"] is not None:
+            bits.append("durability " + show_num(r["dur"]))
+        bits.append("(equipped)" if r["where"] == "equipped" else "")
+        self.hover.set("   ".join(b for b in bits if b))
+
+    def draw(self, rows, selected=None):
+        c = self.canvas
+        p = PALETTE
+        c.delete("all")
+        self.hit = []
+        self.last_rows = rows
+        try:
+            if c.winfo_height() > 50:
+                self.slot = self.fit(c.winfo_width(), c.winfo_height(), rows)
+        except Exception:
+            pass
+        self.rows = {r["id"]: r for r in rows}
+        self.selected = selected if selected in self.rows else None
+        inv = [r for r in rows if r["where"] == "inventory"]
+        eq = [r for r in rows if r["where"] == "equipped"]
+        total = max(se.INVENTORY_SLOTS, len(inv))
+        y = 4
+        c.create_text(6, y + 6, anchor="w", fill=p["gold"], font=("Georgia", 10, "bold"),
+                      text="Inventory")
+        y += 18
+        y = self._block(inv, total, y)
+        if eq:
+            y += 6
+            c.create_text(6, y + 6, anchor="w", fill=p["gold"], font=("Georgia", 10, "bold"),
+                          text="Equipped")
+            y += 18
+            y = self._block(eq, len(eq), y, empty_adds=False)
+        c.configure(scrollregion=(0, 0, GRID_COLS * self.slot + 8, y + 6))
+
+    def _block(self, rows, total, y, empty_adds=True):
+        c = self.canvas
+        p = PALETTE
+        for n in range(total):
+            rr, cc = divmod(n, GRID_COLS)
+            x0, y0 = 4 + cc * self.slot, y + rr * self.slot
+            x1, y1 = x0 + self.slot - 4, y0 + self.slot - 4
+            r = rows[n] if n < len(rows) else None
+            on = r is not None and r["id"] == self.selected
+            c.create_rectangle(x0, y0, x1, y1, fill=p["panel"] if r else p["card"],
+                               outline=p["gold"] if on else p["line"], width=3 if on else 1)
+            if r is not None:
+                img = self.icons.get(r["class"])
+                if img is not None:
+                    c.create_image((x0 + x1) // 2, (y0 + y1) // 2 - 2, image=img)
+                else:
+                    c.create_text((x0 + x1) // 2, (y0 + y1) // 2, fill=p["muted"],
+                                  font=("Georgia", 14, "bold"),
+                                  text="".join(w[0] for w in r["name"].split()[:2]).upper())
+                if r["qty"] is not None:
+                    c.create_text(x1 - 3, y1 - 2, anchor="se", fill="#ffffff",
+                                  font=("Segoe UI", 9, "bold"), text=show_num(r["qty"]))
+                self.hit.append((x0, y0, x1, y1, r["id"]))
+            elif empty_adds:
+                self.hit.append((x0, y0, x1, y1, None))
+        return y + ((total + GRID_COLS - 1) // GRID_COLS) * self.slot
+
+
+
 class ScrollFrame(ttk.Frame):
     """A frame that scrolls when its contents are taller than the window, so nothing is
     ever cut off. Put the widgets in .inner."""
@@ -741,7 +969,7 @@ class App(tk.Tk):
         super().__init__()
         self.set_window_icon()
         self.title("Clover - Smalland Save Editor")
-        self.geometry("960x920")
+        self.geometry("1000x1000")
         self.minsize(820, 680)
         self.path = None
         self.kind = None
@@ -967,15 +1195,27 @@ class App(tk.Tk):
         inv = ttk.LabelFrame(tab, text="Inventory",
                              padding=8)
         inv.pack(fill="both", expand=True, pady=4)
+        view = ttk.Frame(inv)
+        view.pack(fill="x")
+        self.view_mode = "grid"
+        self.grid_btn = ttk.Button(view, text="Grid", command=lambda: self.set_view("grid"))
+        self.grid_btn.pack(side="left")
+        self.list_btn = ttk.Button(view, text="List", command=lambda: self.set_view("list"))
+        self.list_btn.pack(side="left", padx=4)
+        self.grid = InventoryGrid(self, inv)
+        ttk.Label(view, textvariable=self.grid.hover, foreground=PALETTE["gold"]).pack(
+            side="left", padx=12)
+        self.list_box = ttk.Frame(inv)
+        self.grid.wrap.pack(pady=(6, 0), fill="both", expand=True)
         cols = ("id", "item", "where", "qty", "dur")
-        self.tree = ttk.Treeview(inv, columns=cols, show="headings", height=8,
+        self.tree = ttk.Treeview(self.list_box, columns=cols, show="headings", height=8,
                                  selectmode="browse")
         for col, text, w in [("id", "ID", 70), ("item", "Item", 280),
                              ("where", "Location", 80), ("qty", "Quantity", 80),
                              ("dur", "Durability", 90)]:
             self.tree.heading(col, text=text)
             self.tree.column(col, width=w, anchor="w" if col == "item" else "center")
-        sb = ttk.Scrollbar(inv, orient="vertical", command=self.tree.yview)
+        sb = ttk.Scrollbar(self.list_box, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=sb.set)
         self.tree.pack(side="left", fill="both", expand=True)
         sb.pack(side="left", fill="y")
@@ -1232,6 +1472,10 @@ class App(tk.Tk):
         self.slots_var.set(f"Inventory: {used} / {se.INVENTORY_SLOTS} slots used")
         self.slots_lbl.configure(foreground=PALETTE["bad"] if used >= se.INVENTORY_SLOTS
                                  else PALETTE["gold"])
+        try:
+            self.redraw_grid()
+        except Exception:
+            pass                    # the picture grid must never stop the editor
         self.refresh_companions()
 
     def learn(self, text):
@@ -1387,8 +1631,33 @@ class App(tk.Tk):
         self.status.set("Applied: " + ", ".join(final) + "  " + " ".join(notes) +
                         "  (press Save to write the file)")
 
+    def set_view(self, mode):
+        """Show the inventory as the picture grid or as the plain list."""
+        self.view_mode = mode
+        if mode == "grid":
+            self.list_box.pack_forget()
+            self.grid.wrap.pack(pady=(6, 0), fill="both", expand=True)
+        else:
+            self.grid.wrap.pack_forget()
+            self.list_box.pack(fill="both", expand=True, pady=(6, 0))
+
+    def select_item(self, iid):
+        """Select an item (from the grid) exactly as if it was clicked in the list."""
+        if self.tree.exists(iid):
+            self.tree.selection_set(iid)
+            self.tree.see(iid)
+            self.on_select()
+
+    def redraw_grid(self):
+        sel = self.tree.selection()
+        self.grid.draw(se.items(self.text) if self.text else [], sel[0] if sel else None)
+
     def on_select(self, _evt=None):
         sel = self.tree.selection()
+        try:
+            self.redraw_grid()
+        except Exception:
+            pass
         if not sel:
             self.set_btn.configure(state="disabled")
             return
@@ -2473,6 +2742,10 @@ class App(tk.Tk):
     def clear_player_ui(self):
         """Empty the character and companion tabs (a world file is open, or nothing is)."""
         self.tree.delete(*self.tree.get_children())
+        try:
+            self.grid.draw([])
+        except Exception:
+            pass
         for e in self.entries.values():
             e.delete(0, "end")
         self.comps = []

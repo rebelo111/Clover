@@ -9,10 +9,10 @@ Clover is a save editor for **Smalland: Survive the Wilds**. It opens a characte
 ## Features
 
 - **Character:** health, energy, food, level, XP, attributes and available points, Teleport to Encampment.
-- **Inventory:** view, edit, add (538 items) and delete items. Stacks cap at 50, 40 slots.
+- **Inventory:** a clickable grid of item icons (all 40 slots plus your equipped items) that fills the window. Click an item to select it, click an empty slot to add one, double-click to edit the amount, press Delete to remove. A List button switches to the old table view. View, edit, add (538 items) and delete items. Stacks cap at 50, 40 slots. A few items have no icon in the game files and show letters instead.
 - **Companions:** edit stats and points, revive, add (96 creature types), duplicate, delete.
 - **Spells:** unlock all spells (untested in game).
-- **Schematics:** unlock all crafting recipes (untested in game).
+- **Schematics:** unlock all crafting recipes, including the Halloween, Yuletide, toy, statue, banner, lamppost and trophy items (355 entries, untested in game).
 - **Traits:** add or remove up to 3 traits per creature from a list of 23.
 - **Colors:** edit a creature's three colors, Rust gecko preset (geckos only), save your own presets.
 - **Faction:** edit your Contribution Points balance and switch between the Drustana, Lisandra, Mirmek and Skadi factions. A list shows your tier with each faction, and buttons unlock tier 2 and tier 3 (the highest) without spending points. Faction quests are not changed.
@@ -44,6 +44,7 @@ or double-click `run_editor.bat`. The command-line version is `smalland_edit.py`
 
 1. Install Python 3 from python.org (tick "Add Python to PATH", keep "tcl/tk and IDLE").
 2. Double-click `build_clover.bat`.
+The item icons come from `clover_icons.zip`, which must stay next to `smalland_gui.py` when you build; the build script bundles it into the exe.
 3. You get `dist\Clover\Clover.exe` and `Clover.zip` (next to `dist`, not inside it).
 
 It makes a folder build with UPX off, which triggers fewer antivirus false positives than a single-file exe. If a scanner still flags it, report a false positive to that vendor.

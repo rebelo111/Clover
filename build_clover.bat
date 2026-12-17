@@ -10,8 +10,9 @@ if errorlevel 1 goto fail
 
 set ICON=
 if exist smalland_icon.ico set ICON=--icon smalland_icon.ico
+if not exist clover_icons.zip echo NOTE: clover_icons.zip is missing - the inventory will show letters instead of pictures.
 
-python -m PyInstaller --noconfirm --clean --onedir --windowed --noupx %ICON% --name Clover smalland_gui.py
+python -m PyInstaller --noconfirm --clean --onedir --windowed --noupx %ICON% --add-data "clover_icons.zip;." --name Clover smalland_gui.py
 if errorlevel 1 goto fail
 
 if exist Clover.zip del Clover.zip
