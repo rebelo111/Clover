@@ -108,6 +108,10 @@ def write(path, kind, text, out, original):
     if out == original and not os.path.exists(original + ".bak"):
         shutil.copy2(original, original + ".bak")
     open(out, "wb").write(data)
+    if __name__ == "__main__" and kind != WORLD_KIND:     # command line use
+        bare = without_traits(text)
+        if bare:
+            print(f"WARNING: {TRAIT_WARNING} No trait: {', '.join(bare)}")
 
 
 # ------------------------------------------------------------------ editing
@@ -761,34 +765,44 @@ def plan_player_changes(text, changes, available=None):
 # The progression record holds level, XP, attributes, traits and "OR", which
 # appears to be the bond meter (0-100).
 #
-# Origin: a creature hatched from an incubated egg has "Bred": true (and "LQ": 1)
-# in its progression record; a creature tamed in the wild has neither.
+# Origin: a creature hatched from an incubated egg has "Bred": true in its
+# progression record; a creature tamed in the wild does not.
 #
-# A creature is "down" when its AIS flag is 2 (that is what made the ant dead) or
-# its Health is 0. AIS 1 shows up on a creature that was put in a stable, so it is
-# NOT a down flag. Reviving restores Health, clears Resilience and AIS 2.
+# "AIS" in the creature record is how it behaves, as set in game: missing = Standard,
+# 1 = Defensive, 2 = Aggressive, 3 = Passive. It says nothing about being down or
+# stabled, so we never change it. A creature is "down" when its Health is 0.
+# The Wait / Follow command wasn't found in the save.
 #
-# Level rules (worked out from the game's own behavior):
-#  * Creatures saved with an "NLevel" key store the level MINUS ONE: the game shows
-#    NLevel + 1. (Writing NLevel = 100 showed as level 101 in-game.) We show and
-#    accept the in-game level and convert.
-#  * Attribute points are 2 per level above level 1 (for NLevel creatures that is
-#    2 x the stored NLevel; confirmed against the game). The game works out
+# Level rules (checked against saves and in game). The game leaves a field out
+# when it holds its default value:
+#   NLevel  base level                     default 0
+#   Level   levels on top of the base      default 1
+#   LQ      quality 0 Common, 1 Fine,      default 0
+#           2 Pure, 3 Legendary
+#  * current level = NLevel + Level
+#  * max level     = NLevel + 100 + 10 * (LQ + 1)
+#  * each of the four attributes tops out at 110, so 440 points is all that can
+#    be used (reached at level 221). Higher levels exist but bring no benefit.
+#  * attribute points = 2 per current level above 1. The game works out
 #    "available points" on load as that budget minus the points spent on
-#    attributes, so spending more than the budget shows negative points. We
-#    refuse edits that would overspend.
-#  * Creatures saved with a plain "Level" key (e.g. the ant) are assumed to follow
-#    the same rule with the shown level equal to the stored Level. That is NOT yet
-#    confirmed against the game, so their points are flagged "estimated". The
-#    estimate errs on the strict side (never allows more than the game would).
+#    attributes, so we refuse edits that would overspend.
+#  * base level stops at 99 in normal play; higher values work in game.
 ANIMAL_ATTRS = [("Health", "CA_Animal_Health"), ("Stamina", "CA_Animal_Stamina"),
                 ("Damage", "CA_Animal_Damage"), ("Speed", "CA_Animal_Speed")]
-REVIVE_HEALTH = 9999        # the game should cap this at the creature's max
+REVIVE_HEALTH = 99999       # the game should cap this at the creature's max
 MAX_RESILIENCE = 100
 MAX_BOND = 100
 MAX_PARTY = 4               # active followers (community-reported; see notes)
 START_BOND = 50             # bond given to a newly added companion
-AIS_DOWN = 2
+QUALITY_NAMES = ("Common", "Fine", "Pure", "Legendary")     # stored as LQ 0-3
+MAX_NATURAL_BASE = 99       # highest base level found in normal play
+MAX_ATTRIBUTE = 110         # the game caps each attribute here
+FULL_LEVEL = 221            # 440 points = all four attributes at 110
+BASE_LEVEL_HINT = ("The game normally stops at base level 99. There is no benefit above "
+                   "81 (Legendary), 91 (Pure), 101 (Fine) or 111 (Common).")
+LEVEL_HINT = ("Levels above 221 bring no benefit: all four attributes can already be "
+              "maxed at 110.")
+BEHAVIOURS = ("Standard", "Defensive", "Aggressive", "Passive")   # AIS 0-3
 ATTR_TOO_HIGH = "Attribute can't be higher than the creature's current level!"
 
 # Creature types whose exact class path has been seen in real saves. Anything else
@@ -1171,6 +1185,18 @@ def _stable_span(text):
     return vs, _skip_value(text, vs)
 
 
+# A creature that carries things has a "CharInv" (or, for the ladybug, "Subobject0")
+# field: {"Id": n, "InventoryItems": [{"Class", "Id"}, ...]}. The record "n" holds the
+# slot of each item, every item has its own record under its id, and eggs a second
+# one under id + "BP". All of them sit next to the creature's other records.
+INVENTORY_KEYS = ("CharInv", "Subobject0")
+
+
+def _item_count(entry):
+    return sum(len(entry[k].get("InventoryItems", []))
+               for k in INVENTORY_KEYS if k in entry)
+
+
 def _scan(text):
     """Find every companion (party and stables) and where its records sit."""
     found = []
@@ -1185,7 +1211,8 @@ def _scan(text):
                 if cid in m and pid in m:
                     found.append({"where": "party", "cls": c["Class"], "cid": cid,
                                   "pid": pid, "cspan": m[cid], "pspan": m[pid],
-                                  "has_sub": "Subobject0" in c})
+                                  "has_sub": "Subobject0" in c,
+                                  "inventory": _item_count(c)})
     sp = _stable_span(text)
     if sp:
         vs, ve = sp
@@ -1201,8 +1228,42 @@ def _scan(text):
             ser = _abs_members(text, *sa["Serialize"])
             found.append({"where": "stable", "cls": ce["SpawnInfo"]["Class"],
                           "cid": cid, "pid": pid, "cspan": ser[cid], "pspan": ser[pid],
-                          "has_sub": "Subobject0" in pre})
+                          "has_sub": "Subobject0" in pre,
+                          "inventory": _item_count(pre)})
     return found
+
+
+def max_level(base, quality):
+    return base + 100 + 10 * (quality + 1)
+
+
+def _parse_quality(value):
+    """0-3 from a number or a name like 'Legendary'."""
+    t = str(value).strip().lower()
+    for n, name in enumerate(QUALITY_NAMES):
+        if t in (name.lower(), str(n)):
+            return n
+    raise SystemExit("Quality must be one of: " + ", ".join(QUALITY_NAMES) + ".")
+
+
+TRAIT_WARNING = "The game can't load a save that has a companion without any trait."
+
+
+def species_warning(cls):
+    """Known in-game problems of a creature type, or "" if none are known."""
+    if "/ArmoredHornet/" in cls:
+        return ("Armored Hornet: it can be ridden, but it can't fly up and you can't "
+                "dismount. Not usable as a mount.")
+    if "BP_Roadsman_Companion" in cls:
+        return "Roadsman: apparently doesn't work as a companion; the game ignores it."
+    if "/ForgottenCompanions/" in cls:
+        return "Forgotten Companion: apparently doesn't work; the game ignores it."
+    return ""
+
+
+def without_traits(text):
+    """Labels of the companions that have no trait."""
+    return [c["label"] for c in list_companions(text) if not c["trait_paths"]]
 
 
 def list_companions(text):
@@ -1210,20 +1271,14 @@ def list_companions(text):
     for f in _scan(text):
         cr = json.loads(text[f["cspan"][0]:f["cspan"][1]])
         pr = json.loads(text[f["pspan"][0]:f["pspan"][1]])
-        if "NLevel" in pr:
-            lk = "NLevel"
-        elif "Level" in pr:
-            lk = "Level"
-        else:       # level 1 is the default, so the game leaves the level out of the save
-            info = KNOWN_SPECIES.get(f["cls"]) or GAME_CREATURES.get(f["cls"]) or {}
-            lk = info.get("level_key", "NLevel")
+        base = pr.get("NLevel", 0)
+        gained = pr.get("Level", 1)
+        quality = pr.get("LQ", 0)
+        level = base + gained
         have = pr.get("Attributes", {})
         health = cr.get("Health")
-        raw = pr.get(lk)
-        off = 1 if lk == "NLevel" else 0
         attrs = {n: have.get(k, 0) for n, k in ANIMAL_ATTRS}
-        shown = 1 if raw is None else raw + off
-        budget = None if shown is None else CREATURE_POINTS_PER_LEVEL * (shown - 1)
+        budget = CREATURE_POINTS_PER_LEVEL * (level - 1)
         # count every attribute the creature has, not just the four we edit
         used = sum(v for v in have.values() if isinstance(v, (int, float)))
         species = pretty_creature(f["cls"])
@@ -1234,20 +1289,25 @@ def list_companions(text):
         out.append({
             "id": f["cid"], "pid": f["pid"], "cls": f["cls"], "name": species,
             "nickname": nick, "label": label, "location": f["where"],
-            "level": shown, "level_key": lk, "level_offset": off, "xp": pr.get("XP"),
+            "level": level, "base": base, "quality": quality,
+            "inventory": f["inventory"],
+            "max_level": max_level(base, quality), "xp": pr.get("XP"),
             "points_budget": budget, "points_used": used,
-            "points_free": None if budget is None else budget - used,
-            "points_estimated": lk != "NLevel",
+            "points_free": budget - used,
             "attrs": attrs,
             "health": health, "energy": cr.get("Energy"),
-            "resilience": cr.get("Resilience", 0), "bond": pr.get("OR"),
+            # the save stores the missing part: 0 (or absent) is a full bar
+            "resilience": max(0, MAX_RESILIENCE - cr.get("Resilience", 0)),
+            "bond": pr.get("OR"),
             "ais": cr.get("AIS"),
             "traits": [pretty_trait(t) for t in pr.get("Traits", [])],
             "trait_paths": list(pr.get("Traits", [])),
             "colors": creature_colors(pr),
             "bred": bool(pr.get("Bred")),
             "origin": "Bred" if pr.get("Bred") else "Wild",
-            "down": cr.get("AIS") == AIS_DOWN or (health is not None and health <= 0),
+            "down": health is not None and health <= 0,
+            "behaviour": (BEHAVIOURS[int(cr.get("AIS", 0))]
+                          if cr.get("AIS", 0) in (0, 1, 2, 3) else "?"),
         })
     return out
 
@@ -1297,52 +1357,56 @@ def _find(text, cid):
 
 
 def edit_companion(text, cid, level=None, attrs=None, resilience=None, bond=None,
-                   health=None, available=None):
+                   health=None, base=None, quality=None, name=None):
     """Change a companion. Returns (new_text, notes). Raises SystemExit on bad input.
 
-    available: wanted number of unspent attribute points. Points come from level (2
-    per level above 1), so asking for more raises the level as far as needed.
+    level: the current level as shown in game. base: the base level. quality: 0-3 or
+    a name from QUALITY_NAMES. If only the base level changes, the levels gained on
+    top of it are kept, so the current level moves with it.
+    name: the nickname; "" removes it.
+    Attribute points aren't set directly: they follow from the level (2 per level
+    above 1).
     """
     comp = _find(text, cid)
     notes = []
-    new_level = comp["level"]                 # the level as shown in-game
-    if level is not None:
+    old_base, old_q, old_level = comp["base"], comp["quality"], comp["level"]
+    new_base = old_base if base is None else _whole(base, "Base level")
+    new_q = old_q if quality is None else _parse_quality(quality)
+    top = max_level(new_base, new_q)
+    lowest = new_base + 1
+    if level is None:
+        new_level = new_base + (old_level - old_base)
+        if (new_base, new_q) != (old_base, old_q) and new_level > top:
+            new_level = top
+            notes.append(f"The level was lowered to the new maximum of {top}.")
+    else:
         new_level = _whole(level, "Level")
-        if new_level < 1:
-            raise SystemExit("Level must be at least 1.")
+        if new_level < lowest:
+            raise SystemExit(f"Level must be at least {lowest} (base level + 1).")
+        if new_level > top:
+            raise SystemExit(f"Level can't be above {top}, this creature's maximum "
+                             "(base level + 100 + quality bonus).")
+    if new_base != old_base and new_base > MAX_NATURAL_BASE:
+        notes.append(BASE_LEVEL_HINT)
     new_attrs = dict(comp["attrs"])
     for n, v in (attrs or {}).items():
         new_attrs[n] = _whole(v, n + " attribute")
     others = comp["points_used"] - sum(comp["attrs"].values())   # attributes we don't edit
-    level_changed = level is not None and new_level != comp["level"]
-    if available is not None:
-        target = _whole(available, "Available points")
-        if new_level is None:
-            raise SystemExit("This creature's level wasn't found, so its points can't "
-                             "be changed.")
-        free_now = CREATURE_POINTS_PER_LEVEL * (new_level - 1) - (
-            sum(new_attrs.values()) + others)
-        if target < free_now:
-            raise SystemExit(POINTS_ONLY_RAISE)
-        if target > free_now:
-            more = -(-(target - free_now) // CREATURE_POINTS_PER_LEVEL)
-            old = new_level
-            new_level += more
-            level_changed = new_level != comp["level"]
-            got = free_now + more * CREATURE_POINTS_PER_LEVEL
-            notes.append(f"Level raised from {old} to {new_level} to give {target} "
-                         f"available points ({CREATURE_POINTS_PER_LEVEL} per level), so "
-                         f"it now has {got}.")
-    stored_level = None if new_level is None else new_level - comp["level_offset"]
+    level_changed = new_level != old_level
+    if level_changed and new_level > FULL_LEVEL:
+        notes.append(LEVEL_HINT)
+    gained = new_level - new_base
+    old_gained = old_level - old_base
     attrs_changed = new_attrs != comp["attrs"]
-    if new_level is not None:
-        for n, v in new_attrs.items():
-            # only block what makes it worse: raising an attribute above the level, or
-            # lowering the level below an attribute. Lowering an attribute is fine.
-            worse = v > comp["attrs"][n] or new_level < comp["level"]
-            if v > new_level and worse:
-                raise SystemExit(ATTR_TOO_HIGH)
-    if comp["points_budget"] is not None and (level_changed or attrs_changed):
+    for n, v in new_attrs.items():
+        # only block what makes it worse: raising an attribute above the level, or
+        # lowering the level below an attribute. Lowering an attribute is fine.
+        worse = v > comp["attrs"][n] or new_level < old_level
+        if v > MAX_ATTRIBUTE and v > comp["attrs"][n]:
+            raise SystemExit(f"{n} attribute can't be above {MAX_ATTRIBUTE}.")
+        if v > new_level and worse:
+            raise SystemExit(ATTR_TOO_HIGH)
+    if level_changed or attrs_changed:
         budget = CREATURE_POINTS_PER_LEVEL * (new_level - 1)
         total = sum(new_attrs.values()) + others
         was_over = max(0, comp["points_used"] - comp["points_budget"])
@@ -1370,8 +1434,16 @@ def edit_companion(text, cid, level=None, attrs=None, resilience=None, bond=None
         new_health = _number(health, "Health")
 
     def fix_progress(obj):
-        if level_changed:
-            obj = _obj_set(obj, comp["level_key"], str(stored_level))
+        if name is not None and name.strip() != comp["nickname"]:
+            obj = (_obj_set(obj, "Name", json.dumps(name.strip(), ensure_ascii=False))
+                   if name.strip() else _obj_del(obj, "Name"))
+        # like the game, leave a field out when it holds its default value
+        for key, old, new, default in (("NLevel", old_base, new_base, 0),
+                                       ("Level", old_gained, gained, 1),
+                                       ("LQ", old_q, new_q, 0)):
+            if new != old:
+                obj = (_obj_del(obj, key) if new == default
+                       else _obj_set(obj, key, str(new)))
         if attrs and new_attrs != comp["attrs"]:
             cur = _obj_get(obj, "Attributes")
             d = json.loads(cur) if cur else {}
@@ -1387,10 +1459,11 @@ def edit_companion(text, cid, level=None, attrs=None, resilience=None, bond=None
 
     def fix_creature(obj):
         if new_res is not None:
-            if new_res == 0:
+            missing = MAX_RESILIENCE - new_res
+            if missing == 0:
                 obj = _obj_del(obj, "Resilience")
             else:
-                obj = _obj_set(obj, "Resilience", _numtxt(new_res))
+                obj = _obj_set(obj, "Resilience", _numtxt(missing))
         if new_health is not None:
             obj = _obj_set(obj, "Health", _numtxt(new_health))
         return obj
@@ -1399,18 +1472,22 @@ def edit_companion(text, cid, level=None, attrs=None, resilience=None, bond=None
 
 
 def revive_companion(text, cid):
-    """Restore Health, clear Resilience and the AIS 'down' flag (AIS 2 only)."""
+    """Refill health and resilience."""
     comp = _find(text, cid)
 
     def fix(obj):
         obj = _obj_set(obj, "Health", str(REVIVE_HEALTH))
         obj = _obj_del(obj, "Resilience")
-        ais = _obj_get(obj, "AIS")
-        if ais is not None and float(ais) == AIS_DOWN:
-            obj = _obj_del(obj, "AIS")
         return obj
 
     return _edit_records(text, comp, fix_creature=fix)
+
+
+def revive_all(text):
+    """Heal/revive every creature, in the party and in the stables."""
+    for c in list_companions(text):
+        text = revive_companion(text, c["id"])
+    return text
 
 
 # ---------------------------------------------------------------- traits
@@ -1532,109 +1609,147 @@ def remove_trait(text, cid, path):
 
 
 # ------------------------------------------------------ duplicate a companion
-def duplicate_companion(text, cid, destination=None):
-    """Make an exact copy of a companion: same species, level, attributes, traits,
-    colors, bond, nickname and health, with new ids of its own.
+def _bundle(text, f):
+    """Everything that makes up one companion: (list entry, {record key: raw JSON})."""
+    if f["where"] == "stable":
+        vs, ve = _stable_span(text)
+        for ea, eb in _array_elems(text[vs:ve]):
+            em = _abs_members(text, vs + ea, vs + eb)
+            sa = _abs_members(text, *em["SerializedAnimal"])
+            ce = json.loads(text[sa["CreatureEntry"][0]:sa["CreatureEntry"][1]])
+            if str(ce["PreSerialize"]["Id"]) != f["cid"]:
+                continue
+            ser = _abs_members(text, *sa["Serialize"])
+            entry = dict(ce["PreSerialize"], Class=f["cls"])
+            return entry, {k: text[a:b] for k, (a, b) in ser.items()}
+    else:
+        vs, ve = _tamed_span(text)
+        m = _abs_members(text, vs, ve)
+        a, b = m["PreSerializeCreatures"]
+        entry = next(e for e in json.loads(text[a:b]) if str(e["Id"]) == f["cid"])
+        keys = [f["cid"], f["pid"]]
+        for k in INVENTORY_KEYS:
+            if k in entry:
+                keys.append(str(entry[k]["Id"]))
+                for item in entry[k].get("InventoryItems", []):
+                    keys += [str(item["Id"]), str(item["Id"]) + "BP"]
+        return entry, {k: text[slice(*m[k])] for k in keys if k in m}
+    raise SystemExit("That companion wasn't found.")
 
-    destination: "party", "stable", or None for the same place as the original (a full
-    party sends the copy to a stable instead). A creature that carries an inventory
-    (the ladybug) is copied with an empty one, since copying its items would mean
-    copying the items too. Returns (new_text, new_id, where, notes).
-    """
-    cid = str(cid)
-    src = next((f for f in _scan(text) if f["cid"] == cid), None)
-    if not src:
-        raise SystemExit("That companion wasn't found.")
-    cr = json.loads(text[src["cspan"][0]:src["cspan"][1]])
-    pr = json.loads(text[src["pspan"][0]:src["pspan"][1]])
-    cls, carries = src["cls"], src["has_sub"]
-    found = _scan(text)
-    party_n = sum(1 for f in found if f["where"] == "party")
-    notes = []
-    want = destination or src["where"]
-    where = want
-    if want == "party" and party_n >= MAX_PARTY:
-        if destination:
-            raise SystemExit(f"You already have {MAX_PARTY} active companions, the most "
-                             "that can follow you.")
-        where = "stable"
-        notes.append(f"Your party is full ({MAX_PARTY}/{MAX_PARTY}), so the copy went to "
-                     "a stable.")
-    if where == "stable" and carries and src["where"] == "party":
-        raise SystemExit("This creature carries an inventory, and I haven't seen how a "
-                         "stabled one is saved, so its copy can't go in a stable. Free up "
-                         "a party slot first.")
-    new_cid, new_pid, new_sid = _next_ids(text, 3)
+
+def _insert_bundle(text, where, entry, records):
+    """Put a companion into the party or into a stable. Returns the new text."""
     dump = lambda o: json.dumps(o, separators=(",", ":"), ensure_ascii=False)
-
+    body = ",".join(json.dumps(k) + ":" + v for k, v in records.items())
     if where == "party":
         if text.count('"StoredTamedCreatures":') != 1:
             raise SystemExit("This save has no companion section yet. Tame a creature "
                              "in-game first, then try again.")
         vs, ve = _tamed_span(text)
         a, b = _abs_members(text, vs, ve)["PreSerializeCreatures"]
-        if src["where"] == "party":                         # copy the original's entry
-            entry = json.loads(next(
-                text[x + a:y + a] for x, y in _array_elems(text[a:b])
-                if str(json.loads(text[x + a:y + a])["Id"]) == cid))
-            entry["Id"] = new_cid
-            entry["CharProgression"]["Id"] = new_pid
-            if "Subobject0" in entry:
-                entry["Subobject0"] = {"Id": new_sid, "InventoryItems": []}
-        else:                                               # a stabled one coming to the party
-            entry = {"Class": cls, "Id": new_cid}
-            if carries:
-                entry["Subobject0"] = {"Id": new_sid, "InventoryItems": []}
-            entry["CharProgression"] = {"Id": new_pid}
-        crec = {k: v for k, v in cr.items() if not (k == "AIS" and v == 1)}
-        recs = {str(new_cid): crec, str(new_pid): pr}
-        if "Subobject0" in entry:
-            recs[str(new_sid)] = {"InventoryItems": []}
-        text = text[:ve - 1] + "," + dump(recs)[1:-1] + text[ve - 1:]    # records first
+        text = text[:ve - 1] + "," + body + text[ve - 1:]       # records first
         sep = "" if text[a:b] == "[]" else ","
-        text = text[:b - 1] + sep + dump(entry) + text[b - 1:]
-        if src["where"] == "stable":
-            notes.append("Copied from a stable into your party.")
-    else:
-        sp = _stable_span(text)
-        if not sp:
-            raise SystemExit("This save has no stable section. Claim a tree and build a "
-                             "stable in-game first.")
-        vs, ve = sp
-        if src["where"] == "stable":                        # copy the whole stable entry
-            for ea, eb in _array_elems(text[vs:ve]):
-                el = json.loads(text[vs + ea:vs + eb])
-                if str(el["SerializedAnimal"]["CreatureEntry"]["PreSerialize"]["Id"]) == cid:
-                    break
-            sa = el["SerializedAnimal"]
-            ce, pre, ser = sa["CreatureEntry"], sa["CreatureEntry"]["PreSerialize"], sa["Serialize"]
-            ids = {cid: new_cid, src["pid"]: new_pid}
-            if "Subobject0" in pre:
-                old_sid = str(pre["Subobject0"]["Id"])
-                ids[old_sid] = new_sid
-                pre["Subobject0"] = {"Id": new_sid, "InventoryItems": []}
-                ser[old_sid] = {"InventoryItems": []}
-            ce["SpawnInfo"]["Id"] = new_cid
-            pre["Id"] = new_cid
-            pre["CharProgression"]["Id"] = new_pid
-            sa["Serialize"] = {str(ids.get(k, k)): v for k, v in ser.items()}
-        else:                                               # a party one going to a stable
-            zero = {"X": 0, "Y": 0, "Z": 0}
-            crec = dict(cr)
-            crec["AIS"] = 1
-            el = {"SerializedAnimal": {"Version": 2, "CreatureEntry": {
-                "SpawnInfo": {"Class": cls, "Transform": {
-                    "Loc": zero, "Rot": zero, "Scale": {"X": 1, "Y": 1, "Z": 1}},
-                    "Id": new_cid},
-                "PreSerialize": {"Id": new_cid, "CharProgression": {"Id": new_pid}}},
-                "Serialize": {str(new_cid): crec, str(new_pid): pr}}}
-            notes.append("Copied from your party into a stable.")
-        sep = "" if text[vs:ve] == "[]" else ","
-        text = text[:ve - 1] + sep + dump(el) + text[ve - 1:]
+        line = {"Class": entry["Class"]}
+        line.update((k, v) for k, v in entry.items() if k != "Class")
+        return text[:b - 1] + sep + dump(line) + text[b - 1:]
+    sp = _stable_span(text)
+    if not sp:
+        raise SystemExit("This save has no stable section. Claim a tree and build a "
+                         "stable in-game first.")
+    vs, ve = sp
+    zero = {"X": 0, "Y": 0, "Z": 0}
+    head = {"Version": 2, "CreatureEntry": {
+        "SpawnInfo": {"Class": entry["Class"], "Transform": {
+            "Loc": zero, "Rot": zero, "Scale": {"X": 1, "Y": 1, "Z": 1}},
+            "Id": entry["Id"]},
+        "PreSerialize": {k: v for k, v in entry.items() if k != "Class"}}}
+    element = ('{"SerializedAnimal":' + dump(head)[:-1] + ',"Serialize":{' + body + "}}}")
+    sep = "" if text[vs:ve] == "[]" else ","
+    return text[:ve - 1] + sep + element + text[ve - 1:]
+
+
+def _party_size(text):
+    return sum(1 for f in _scan(text) if f["where"] == "party")
+
+
+def _full_party():
+    return SystemExit(f"You already have {MAX_PARTY} active companions, the most that "
+                      "can follow you.")
+
+
+def move_companion(text, cid, destination):
+    """Summon a stabled companion ("party") or put a summoned one in a stable
+    ("stable"). Same creature, same ids, inventory included. Returns the new text."""
+    cid = str(cid)
+    f = next((f for f in _scan(text) if f["cid"] == cid), None)
+    if not f:
+        raise SystemExit("That companion wasn't found.")
+    if f["where"] == destination:
+        return text
+    if destination == "party" and _party_size(text) >= MAX_PARTY:
+        raise _full_party()
+    entry, records = _bundle(text, f)
+    text = _insert_bundle(delete_companion(text, cid), destination, entry, records)
     json.loads(text)                                        # never hand back broken JSON
-    if carries:
-        notes.append("Its inventory was not copied (the copy carries nothing).")
-    return text, str(new_cid), where, notes
+    return text
+
+
+def duplicate_companion(text, cid, destination=None, with_inventory=False):
+    """Make a copy of a companion with new ids of its own.
+
+    destination: "party", "stable", or None for the same place as the original (a full
+    party sends the copy to a stable instead). The copy gets its own inventory: with
+    copies of all items if with_inventory, otherwise empty.
+    Returns (new_text, new_id, where, notes).
+    """
+    cid = str(cid)
+    f = next((f for f in _scan(text) if f["cid"] == cid), None)
+    if not f:
+        raise SystemExit("That companion wasn't found.")
+    notes = []
+    where = destination or f["where"]
+    if where == "party" and _party_size(text) >= MAX_PARTY:
+        if destination:
+            raise _full_party()
+        where = "stable"
+        notes.append(f"Your party is full ({MAX_PARTY}/{MAX_PARTY}), so the copy went to "
+                     "a stable.")
+    entry, records = _bundle(text, f)
+    entry = json.loads(json.dumps(entry))
+    keys = [k for k in INVENTORY_KEYS if k in entry]
+    old_items = [str(i["Id"]) for k in keys for i in entry[k].get("InventoryItems", [])]
+    old_ids = [cid, f["pid"]] + [str(entry[k]["Id"]) for k in keys]
+    if with_inventory:
+        old_ids += old_items
+    ids = dict(zip(old_ids, _next_ids(text, len(old_ids))))
+    dump = lambda o: json.dumps(o, separators=(",", ":"), ensure_ascii=False)
+    new_records = {}
+    if not with_inventory:
+        for item in old_items:                    # leave the items with the original
+            records.pop(item, None)
+            records.pop(item + "BP", None)
+    for key, raw in records.items():
+        base = key[:-2] if key.endswith("BP") else key
+        new_records[str(ids[base]) + key[len(base):] if base in ids else key] = raw
+    for k in keys:
+        old_inv = str(entry[k]["Id"])
+        slots = json.loads(records.get(old_inv, '{"InventoryItems":[]}'))
+        if with_inventory:
+            for item in slots.get("InventoryItems", []) + entry[k].get("InventoryItems", []):
+                item["Id"] = ids.get(str(item["Id"]), item["Id"])
+        else:
+            slots["InventoryItems"] = []
+            entry[k]["InventoryItems"] = []
+        entry[k]["Id"] = ids[old_inv]
+        new_records[str(ids[old_inv])] = dump(slots)
+    entry["Id"] = ids[cid]
+    entry["CharProgression"]["Id"] = ids[f["pid"]]
+    text = _insert_bundle(text, where, entry, new_records)
+    json.loads(text)
+    if old_items:
+        notes.append(f"The inventory was copied too ({len(old_items)} items)."
+                     if with_inventory else "The copy's inventory is empty.")
+    return text, str(ids[cid]), where, notes
 
 
 # --------------------------------------------------------- delete a companion
@@ -1665,8 +1780,11 @@ def delete_companion(text, cid):
         a, b = _abs_members(text, vs, ve)["PreSerializeCreatures"]
         entry = next(e for e in json.loads(text[a:b]) if str(e["Id"]) == cid)
         ids = [cid, comp["pid"]]
-        if "Subobject0" in entry:
-            ids.append(str(entry["Subobject0"]["Id"]))
+        for k in INVENTORY_KEYS:                 # its inventory and what is in it
+            if k in entry:
+                ids.append(str(entry[k]["Id"]))
+                for item in entry[k].get("InventoryItems", []):
+                    ids += [str(item["Id"]), str(item["Id"]) + "BP"]
         for key in ids:                          # its records first...
             vs, ve = _tamed_span(text)
             cut = _member_removal(text, vs, ve, key)
@@ -1789,12 +1907,13 @@ def set_creature_color(text, cid, colors):
     return out
 
 
-def add_companion(text, cls, level=1, nickname="", info=None, destination=None,
-                  color=None):
+def add_companion(text, cls, level=None, nickname="", info=None, destination=None,
+                  color=None, base=0, quality=0):
     """Add a new tamed creature. Returns (new_text, where, notes).
 
     destination: "party", "stable", or None (party if there is room, else stable).
     color: None, a key of CREATURE_COLORS, or {"MC_R": n, "MC_G": n, "MC_B": n}.
+    level: current level; None or "" means base + 1, like a new hatchling.
     """
     cls = (cls or "").strip()
     info = info or KNOWN_SPECIES.get(cls) or species_in_save(text).get(cls)
@@ -1805,9 +1924,13 @@ def add_companion(text, cls, level=1, nickname="", info=None, destination=None,
                 "That doesn't look like a creature's internal name. It should look "
                 "like /Game/Pawns/Animals/Gecko/BP_Gecko.BP_Gecko_C")
         info, unverified = dict(CUSTOM_INFO), True
-    lvl = _whole(level, "Level")
-    if lvl < 1:
-        raise SystemExit("Level must be at least 1.")
+    base = _whole(base, "Base level")
+    quality = _parse_quality(quality)
+    lvl = base + 1 if level in (None, "") else _whole(level, "Level")
+    top = max_level(base, quality)
+    if not base + 1 <= lvl <= top:
+        raise SystemExit(f"Level must be from {base + 1} (base level + 1) to {top} "
+                         "(the maximum).")
     owner = _player_owner(text)
     if not owner:
         raise SystemExit("Couldn't find your player record in this save.")
@@ -1818,10 +1941,12 @@ def add_companion(text, cls, level=1, nickname="", info=None, destination=None,
         raise SystemExit(
             f"You already have {MAX_PARTY} active companions, the most that can "
             "follow you. Add this one to a stable instead.")
-    off = 1 if info["level_key"] == "NLevel" else 0
     cid, pid, sid = _next_ids(text, 3)
-    prog = {info["level_key"]: lvl - off, "LQ": 1, "Attributes": {}, "Traits": [],
-            "OR": START_BOND, "Bred": True}
+    prog = {"Attributes": {}, "Traits": [], "OR": START_BOND, "Bred": True}
+    for key, value, default in (("NLevel", base, 0), ("Level", lvl - base, 1),
+                                ("LQ", quality, 0)):
+        if value != default:
+            prog[key] = value
     nick = (nickname or "").strip()
     if nick:
         prog["Name"] = nick
@@ -1837,6 +1962,10 @@ def add_companion(text, cls, level=1, nickname="", info=None, destination=None,
         prog.update(_clean_colors(color))
     dump = lambda o: json.dumps(o, separators=(",", ":"), ensure_ascii=False)
     notes = []
+    if base > MAX_NATURAL_BASE:
+        notes.append(BASE_LEVEL_HINT)
+    if lvl > FULL_LEVEL:
+        notes.append(LEVEL_HINT)
 
     if where == "party":
         if text.count('"StoredTamedCreatures":') != 1:
@@ -1871,8 +2000,7 @@ def add_companion(text, cls, level=1, nickname="", info=None, destination=None,
             "SpawnInfo": {"Class": cls, "Transform": {
                 "Loc": zero, "Rot": zero, "Scale": {"X": 1, "Y": 1, "Z": 1}}, "Id": cid},
             "PreSerialize": {"Id": cid, "CharProgression": {"Id": pid}}},
-            "Serialize": {str(cid): {"Health": REVIVE_HEALTH, "AIS": 1,
-                                     "OwningPlayer": owner},
+            "Serialize": {str(cid): {"Health": REVIVE_HEALTH, "OwningPlayer": owner},
                           str(pid): prog}}}
         sep = "" if text[vs:ve] == "[]" else ","
         text = text[:ve - 1] + sep + dump(entry) + text[ve - 1:]
@@ -1890,6 +2018,10 @@ def add_companion(text, cls, level=1, nickname="", info=None, destination=None,
         notes.append("Colors set." + ("" if cls == GECKO_CLASS else
                      " Colors have only been seen on geckos, so this creature may "
                      "ignore them."))
+    if species_warning(cls):
+        notes.append(species_warning(cls))
+    if not prog["Traits"]:
+        notes.append("Add at least one trait: " + TRAIT_WARNING)
     return text, where, notes
 
 
@@ -3531,7 +3663,10 @@ def main():
         if name == "additem":
             p.add_argument("--qty", default="1")
         if name == "add":
-            p.add_argument("--level", default="1")
+            p.add_argument("--level", default=None, help="default: base level + 1")
+            p.add_argument("--base", default="0", help="base level")
+            p.add_argument("--quality", default="common",
+                           help="common, fine, pure or legendary")
             p.add_argument("--name", default="", help="nickname")
             p.add_argument("--to", choices=["party", "stable"], default=None)
             p.add_argument("--color", choices=sorted(CREATURE_COLORS), default=None,
@@ -3636,8 +3771,9 @@ def main():
                      f"timers and {c['destroyed']} pickups; saved to {out}")
     if a.cmd == "companions":
         for c in list_companions(text):
-            state = "DOWN" if c["down"] else "ok"
-            print(f'{c["id"]:>8}  {c["label"]:34} Lv {c["level"]}  {c["origin"]:4} '
+            state = ("DOWN" if c["down"] else "ok") + ", " + c["behaviour"]
+            print(f'{c["id"]:>8}  {c["label"]:34} Lv {c["level"]}/{c["max_level"]}  '
+                  f'base {c["base"]}  {QUALITY_NAMES[c["quality"]]:9}  {c["origin"]:4} '
                   f'HP {c["health"]}  bond {c["bond"]}  res {c["resilience"]}  [{state}]')
         return
     if a.cmd == "additem":
@@ -3678,7 +3814,8 @@ def main():
                              ", ".join(c[0] for c in choices) +
                              " (or give a full /Game/Pawns/... name)")
         text, where, notes = add_companion(text, hit[0][1], a.level, a.name,
-                                           hit[0][2], a.to, a.color)
+                                           hit[0][2], a.to, a.color, a.base,
+                                           a.quality)
         write(a.file, kind, text, out, a.file)
         return print(f"{hit[0][0]}: " + " ".join(notes) + f"  Saved to {out}")
     if a.cmd == "revive":

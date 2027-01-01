@@ -10,7 +10,8 @@ Clover is a save editor for **Smalland: Survive the Wilds**. It opens a characte
 
 - **Character:** health, energy, food, level, XP, attributes and available points, Teleport to Encampment.
 - **Inventory:** a clickable grid of item icons (all 40 slots plus your equipped items) that fills the window. Click an item to select it, click an empty slot to add one, double-click to edit the amount, press Delete to remove. A List button switches to the old table view. View, edit, add (538 items) and delete items. Stacks cap at 50, 40 slots. A few items have no icon in the game files and show letters instead.
-- **Companions:** edit stats and points, revive, add (96 creature types), duplicate, delete.
+- **Companions:** edit nickname, quality, base level, level, attributes (up to 110 each), resilience, bond and health; add (96 creature types), duplicate (with or without inventory), delete, summon or send to a stable, revive one or Heal/Revive All. Max level is shown live.
+- **Warnings:** before saving a companion without any trait (the game can't load it), and for creature types with known problems.
 - **Spells:** unlock all spells (untested in game).
 - **Schematics:** unlock all crafting recipes, including the Halloween, Yuletide, toy, statue, banner, lamppost and trophy items (355 entries, untested in game).
 - **Traits:** add or remove up to 3 traits per creature from a list of 23.
@@ -23,6 +24,8 @@ Clover is a save editor for **Smalland: Survive the Wilds**. It opens a characte
 
 ## Notes and limits
 
+- How levels, quality, resilience and the save format work is written down in [NOTES.md](NOTES.md). Additions and corrections are welcome.
+- The state "Down" (health 0) has not been checked against a save with a fallen companion.
 - Character `.plr` saves and world `.wld` saves can be opened. World edits are limited to the World tab: season, weather, time of day, dropped items and resources. Hives, buildings, containers and story progress cannot be edited.
 - World edits were never tested in game. All four seasons and 17 weather types (sunny, cloudy, overcast with light/mid/high precipitation, extreme events) use the game's real names, taken from the SmallandNameDumper F7 dump. Setting Summer was tested in game; how each weather looks was not. Unknown weather names are replaced by sunny weather. The time-of-day clock needs a day length and a start hour the save does not contain: set the day length, then use Calibrate with the clock you saw when you saved.
 - Creatures marked *(untested)* or *(guessed name)* may not work in game. Test on a backup.
