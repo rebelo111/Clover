@@ -1,0 +1,114 @@
+{
+ "/Game/Pawns/Animals/Hornet/BP_Hornet.BP_Hornet_C": {
+  "level_key": "NLevel",
+  "subobject": false
+ },
+ "/Game/Pawns/Animals/Scorpion/BP_Scorpion.BP_Scorpion_C": {
+  "level_key": "Level",
+  "subobject": false
+ },
+ "/Game/Pawns/Animals/HornedBeetle/BP_HornedBeetle.BP_HornedBeetle_C": {
+  "level_key": "Level",
+  "subobject": false
+ },
+ "/Game/Pawns/Animals/Frog/BP_Toad.BP_Toad_C": {
+  "level_key": "Level",
+  "subobject": false
+ },
+ "/Game/Pawns/Animals/Ghost/GhostWhisp/BP_GhostWhisp_2.BP_GhostWhisp_2_C": {
+  "level_key": "Level",
+  "subobject": false
+ },
+ "/Game/Pawns/Animals/SmallLizard/BP_SmallLizard.BP_SmallLizard_C": {
+  "level_key": "NLevel",
+  "subobject": false
+ },
+ "/Game/Pawns/Animals/GreenBeetle/BP_GreenBeetle.BP_GreenBeetle_C": {
+  "level_key": "Level",
+  "subobject": false
+ },
+ "/Game/Pawns/Animals/GreenBeetle/Crystallized/Autumn/BP_GreenBeetleCrystallized_Autumn.BP_GreenBeetleCrystallized_Autumn_C": {
+  "level_key": "NLevel",
+  "subobject": false
+ },
+ "/Game/Pawns/Animals/Gecko/BP_Roadsman_Companion.BP_Roadsman_Companion_C": {
+  "level_key": "Level",
+  "subobject": false
+ },
+ "/Game/Pawns/Animals/JumpingSpider/BP_JumpingSpider.BP_JumpingSpider_C": {
+  "level_key": "Level",
+  "subobject": false
+ },
+ "/Game/Pawns/Animals/Cockroach/BP_Cockroach.BP_Cockroach_C": {
+  "level_key": "Level",
+  "subobject": false
+ },
+ "/Game/Pawns/Animals/SpiderA/BP_SpiderA.BP_SpiderA_C": {
+  "level_key": "NLevel",
+  "subobject": false
+ },
+ "/Game/Pawns/Animals/StagBeetle/BP_StagBeetle.BP_StagBeetle_C": {
+  "level_key": "NLevel",
+  "subobject": false
+ },
+ "/Game/Pawns/Animals/Dragonfly1/BP_Dragonfly1.BP_Dragonfly1_C": {
+  "level_key": "NLevel",
+  "subobject": false
+ },
+ "/Game/Pawns/Animals/SpiderTarantula/BP_SpiderTarantula.BP_SpiderTarantula_C": {
+  "level_key": "Level",
+  "subobject": false
+ },
+ "/Game/Pawns/Animals/WhipSpider/BP_WhipSpider.BP_WhipSpider_C": {
+  "level_key": "Level",
+  "subobject": false
+ },
+ "/Game/Pawns/Animals/SpiderB/BP_SpiderB.BP_SpiderB_C": {
+  "level_key": "NLevel",
+  "subobject": false
+ },
+ "/Game/Pawns/Animals/Wasp/BP_Wasp.BP_Wasp_C": {
+  "level_key": "NLevel",
+  "subobject": false
+ },
+ "/Game/Pawns/Animals/SpiderTarantulaYoung/BP_SpiderYellowTarantula_Young.BP_SpiderYellowTarantula_Young_C": {
+  "level_key": "Level",
+  "subobject": false
+ },
+ "/Game/Pawns/Animals/Mantis/BP_Mantis.BP_Mantis_C": {
+  "level_key": "Level",
+  "subobject": false
+ },
+ "/Game/Pawns/Animals/BlueTit_Domesticated/BP_BlueTit_Domesticated.BP_BlueTit_Domesticated_C": {
+  "level_key": "Level",
+  "subobject": false
+ },
+ "/Game/Pawns/Animals/Sawyer/BP_Sawyer.BP_Sawyer_C": {
+  "level_key": "Level",
+  "subobject": false
+ },
+ "/Game/Pawns/Animals/Grasshopper/BP_Grasshopper.BP_Grasshopper_C": {
+  "level_key": "Level",
+  "subobject": false
+ },
+ "/Game/Pawns/Animals/Bee/BP_Bee.BP_Bee_C": {
+  "level_key": "NLevel",
+  "subobject": false
+ },
+ "/Game/Pawns/Animals/ForgottenCompanions/ForgottenCompanion_DesertCamp/BP_ForgottenCompanion_DesertCamp.BP_ForgottenCompanion_DesertCamp_C": {
+  "level_key": "NLevel",
+  "subobject": false
+ },
+ "/Game/Pawns/Animals/Snail/BP_Snail.BP_Snail_C": {
+  "level_key": "NLevel",
+  "subobject": false
+ },
+ "/Game/Pawns/Humanoids/WyrdWeaver/BP_WyrdWeaver.BP_WyrdWeaver_C": {
+  "level_key": "NLevel",
+  "subobject": false
+ },
+ "/Game/Pawns/Animals/AlbinoScorpion/BP_Albino_Scorpion.BP_Albino_Scorpion_C": {
+  "level_key": "NLevel",
+  "subobject": false
+ }
+}

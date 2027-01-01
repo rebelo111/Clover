@@ -28,7 +28,8 @@ STATS = [("Health", "health"), ("Energy", "energy"), ("Food", "food"),
          ("Intelligence", "intelligence")]
 
 # Companion edit fields: (key, label). Attribute keys match se.ANIMAL_ATTRS names.
-COMP_FIELDS = [("level", "Level"),
+COMP_FIELDS = [("name", "Nickname"), ("quality", "Quality"), ("base", "Base Level"),
+               ("level", "Level"), ("max", "Max Level"),
                ("Health", "Health attribute"), ("Stamina", "Stamina attribute"),
                ("Damage", "Damage attribute"), ("Speed", "Speed attribute"),
                ("available", "Available points"),
@@ -969,7 +970,8 @@ class App(tk.Tk):
         super().__init__()
         self.set_window_icon()
         self.title("Clover - Smalland Save Editor")
-        self.geometry("1000x1000")
+        self.geometry(f"{min(1200, self.winfo_screenwidth() - 20)}x"
+                      f"{min(1000, self.winfo_screenheight() - 90)}")
         self.minsize(820, 680)
         self.path = None
         self.kind = None
@@ -1279,9 +1281,15 @@ class App(tk.Tk):
                               anchor=anchor, stretch=(col == "name"))
         self.ctree.pack(fill="both", expand=True)
         self.ctree.bind("<<TreeviewSelect>>", self.on_comp_select)
-        self.add_btn = ttk.Button(left, text="Add Companion…",
+        lbtns = ttk.Frame(left)
+        lbtns.pack(anchor="w", pady=(8, 0))
+        self.add_btn = ttk.Button(lbtns, text="Add Companion…",
                                   command=self.add_companion_dialog, state="disabled")
-        self.add_btn.pack(anchor="w", pady=(8, 0))
+        self.add_btn.pack(side="left")
+        self.revive_all_btn = ttk.Button(lbtns, text="Heal/Revive All",
+                                         command=self.revive_all_companions,
+                                         state="disabled")
+        self.revive_all_btn.pack(side="left", padx=8)
         self.no_comp_lbl = ttk.Label(left, foreground=PALETTE["muted"], wraplength=270,
                                      text="No tamed creatures were found in this save.")
 
@@ -1299,9 +1307,6 @@ class App(tk.Tk):
                              wraplength=380, justify="left")
         info_lbl.grid(row=1, column=0, columnspan=2, sticky="w", pady=(2, 2))
         autowrap(info_lbl, scroller.canvas if hasattr(scroller, "canvas") else right, pad=30)
-        self.c_points = tk.StringVar(value="")
-        self.c_points_lbl = ttk.Label(right, textvariable=self.c_points)
-        self.c_points_lbl.grid(row=2, column=0, columnspan=2, sticky="w", pady=(0, 8))
         row = 3
         self.c_trait_paths = []
         self.c_trait_lbl = tk.StringVar(value="Traits")
@@ -1310,16 +1315,16 @@ class App(tk.Tk):
         tf = ttk.Frame(right)
         tf.grid(row=row, column=1, sticky="w", padx=8, pady=2)
         self.c_trait_list = tk.Listbox(tf, height=3, width=30, exportselection=False)
-        self.c_trait_list.pack(side="left")
+        self.c_trait_list.pack(anchor="w")
         self.c_trait_list.bind("<<ListboxSelect>>", lambda ev: self.update_trait_buttons())
         tb = ttk.Frame(tf)
-        tb.pack(side="left", padx=8)
+        tb.pack(anchor="w", pady=(4, 0))
         self.c_trait_add = ttk.Button(tb, text="Add trait…", state="disabled",
                                       command=self.add_trait_dialog)
-        self.c_trait_add.pack(fill="x")
+        self.c_trait_add.pack(side="left")
         self.c_trait_remove = ttk.Button(tb, text="Remove trait", state="disabled",
                                          command=self.remove_selected_trait)
-        self.c_trait_remove.pack(fill="x", pady=(4, 0))
+        self.c_trait_remove.pack(side="left", padx=(6, 0))
         row += 1
         ttk.Separator(right).grid(row=row, column=0, columnspan=2, sticky="we", pady=4)
         row += 1
@@ -1329,15 +1334,35 @@ class App(tk.Tk):
                                           sticky="we", pady=4)
                 row += 1
             ttk.Label(right, text=label).grid(row=row, column=0, sticky="w", pady=2)
-            e = ttk.Entry(right, width=12, state="disabled")
-            e.grid(row=row, column=1, sticky="w", padx=8, pady=2)
-            e.bind("<Return>", lambda ev: self.apply_companion())
-            self.c_entries[key] = e
-            row += 1
+            if key == "max":
+                # not editable: follows base level and quality
+                self.c_max = tk.StringVar(value="")
+                ttk.Label(right, textvariable=self.c_max,
+                          foreground=PALETTE["good"]).grid(
+                    row=row, column=1, sticky="w", padx=8, pady=2)
+                row += 1
+                continue
             if key == "available":
+                # not editable: "free / total", worked out from level and attributes
+                self.c_points = tk.StringVar(value="")
+                self.c_points_lbl = ttk.Label(right, textvariable=self.c_points)
+                self.c_points_lbl.grid(row=row, column=1, sticky="w", padx=8, pady=2)
+                row += 1
                 ttk.Separator(right).grid(row=row, column=0, columnspan=2,
                                           sticky="we", pady=4)
                 row += 1
+                continue
+            if key == "quality":
+                e = ttk.Combobox(right, width=12, state="disabled",
+                                 values=se.QUALITY_NAMES)
+            else:
+                e = ttk.Entry(right, width=28 if key == "name" else 12, state="disabled")
+            e.grid(row=row, column=1, sticky="w", padx=8, pady=2)
+            e.bind("<Return>", lambda ev: self.apply_companion())
+            e.bind("<KeyRelease>", lambda ev: self.update_points())
+            e.bind("<<ComboboxSelected>>", lambda ev: self.update_points())
+            self.c_entries[key] = e
+            row += 1
         ttk.Label(right, text="Colors", font=("TkDefaultFont", 10, "bold")
                   ).grid(row=row, column=0, columnspan=2, sticky="w")
         row += 1
@@ -1401,6 +1426,9 @@ class App(tk.Tk):
                                       command=self.duplicate_selected_companion,
                                       state="disabled")
         self.c_duplicate.pack(side="left")
+        self.c_move = ttk.Button(btns2, text="Summon Companion",
+                                 command=self.move_selected_companion, state="disabled")
+        self.c_move.pack(side="left", padx=8)
 
     # ---------------------------------------------------------------- state
     def set_enabled(self, on):
@@ -1413,6 +1441,7 @@ class App(tk.Tk):
             b.configure(state="normal" if has else "disabled")
         if not on:
             self.sp_all_btn.configure(state="disabled")
+            self.revive_all_btn.configure(state="disabled")
             self.sc_btn.configure(state="disabled")
             self.sp_one_btn.configure(state="disabled")
             self.f_tier2_btn.configure(state="disabled")
@@ -1564,6 +1593,15 @@ class App(tk.Tk):
 
     def save(self, out=None):
         out = out or self.path
+        if self.kind != se.WORLD_KIND:
+            bare = se.without_traits(self.text)
+            if bare and not messagebox.askyesno(
+                    "Companion without traits",
+                    se.TRAIT_WARNING + "\n\nNo trait:\n" + "\n".join(bare[:10]) +
+                    (f"\n… and {len(bare) - 10} more" if len(bare) > 10 else "") +
+                    "\n\nSave anyway?", icon="warning", default="no"):
+                self.status.set("Not saved. Add a trait to each companion first.")
+                return
         try:
             se.write(self.path, self.kind, self.text, out, self.path)
         except Exception as e:
@@ -1912,10 +1950,9 @@ class App(tk.Tk):
 
         self.ctree.delete(*self.ctree.get_children())
         for c in self.comps:
-            pts = "" if c["points_free"] is None else (
-                str(c["points_free"]) + ("~" if c["points_estimated"] else ""))
+            pts = str(c["points_free"])
             self.ctree.insert("", "end", iid=c["id"], values=(
-                c["label"], show_num(c["level"]), pts, c["origin"],
+                c["label"], f"{c['level']}/{c['max_level']}", pts, c["origin"],
                 "Down" if c["down"] else "OK"))
         if self.comps:
             self.no_comp_lbl.pack_forget()
@@ -1923,6 +1960,7 @@ class App(tk.Tk):
             self.no_comp_lbl.pack(pady=6)
         if sel and self.ctree.exists(sel[0]):
             self.ctree.selection_set(sel[0])
+        self.revive_all_btn.configure(state="normal" if self.comps else "disabled")
         self.fill_comp_form(self.selected_comp())
 
     def fill_comp_form(self, comp):
@@ -1933,11 +1971,13 @@ class App(tk.Tk):
             e.delete(0, "end")
         self.c_shown = {}
         if on:
-            vals = {"level": comp["level"], "resilience": comp["resilience"],
+            vals = {"name": comp["nickname"], "base": comp["base"], "level": comp["level"],
+                    "quality": se.QUALITY_NAMES[comp["quality"]],
+                    "resilience": comp["resilience"],
                     "bond": comp["bond"], "health": comp["health"],
-                    "available": comp["points_free"], **comp["attrs"]}
+                    **comp["attrs"]}
             for key, v in vals.items():
-                s = show_num(v)
+                s = v if key in ("name", "quality") else show_num(v)
                 self.c_shown[key] = s
                 self.c_entries[key].insert(0, s)
             self.c_title.set(comp["label"] + ("   (DOWN)" if comp["down"] else ""))
@@ -1946,34 +1986,64 @@ class App(tk.Tk):
             origin = ("Bred (hatched from an incubated egg)" if comp["bred"]
                       else "Wild tamed")
             self.c_info.set(
-                f"{where}{nick}\nOrigin: {origin}\n"
+                f"{where}{nick}\nOrigin: {origin}\nBehaviour: {comp['behaviour']}\n"
                 f"Species: {comp['name']}   XP {show_num(comp['xp'])}   "
-                f"Energy {show_num(comp['energy'])}")
-            free, budget = comp["points_free"], comp["points_budget"]
-            est = "  [estimated for this creature type]" if comp["points_estimated"] else ""
-            if free is None:
-                self.c_points.set("")
-            elif free < 0:
-                self.c_points.set(f"Attribute points: {free} (over budget by {-free}; "
-                                  f"lower an attribute or raise the level){est}")
-                self.c_points_lbl.configure(foreground=PALETTE["bad"])
-            else:
-                self.c_points.set(f"Attribute points: {free} available "
-                                  f"({comp['points_used']} of {budget} used){est}")
-                self.c_points_lbl.configure(foreground=PALETTE["good"])
+                f"Energy {show_num(comp['energy'])}" +
+                ("" if comp["trait_paths"] else "\nNo trait: add one before saving.") +
+                (f"\n{se.species_warning(comp['cls'])}"
+                 if se.species_warning(comp["cls"]) else ""))
         else:
             self.c_title.set("Select a creature from the list")
             self.c_info.set("")
-            self.c_points.set("")
+        self.update_points(comp)
         st = "normal" if on else "disabled"
         for e in self.c_entries.values():
-            e.configure(state=st)
+            # the quality box is a list to pick from, not free text
+            e.configure(state="readonly" if on and isinstance(e, ttk.Combobox) else st)
         self.c_apply.configure(state=st)
         self.c_revive.configure(state=st)
         self.c_delete.configure(state=st)
         self.c_duplicate.configure(state=st)
+        self.c_move.configure(state=st, text="Send to Stable" if on and
+                              comp["location"] == "party" else "Summon Companion")
         self.fill_traits(comp)
         self.fill_colors(comp)
+
+    def update_points(self, comp=None):
+        """Show 'free / total' attribute points for what is typed in the panel."""
+        comp = comp or self.selected_comp()
+        if not comp:
+            self.c_points.set("")
+            self.c_max.set("")
+            return
+
+        def num(key):
+            return int(self.c_entries[key].get().strip())
+
+        try:
+            self.c_max.set(str(se.max_level(
+                num("base"),
+                se.QUALITY_NAMES.index(self.c_entries["quality"].get()))))
+        except ValueError:
+            self.c_max.set("")                     # half-typed number
+        try:
+            level = num("level")
+            if self.c_entries["level"].get().strip() == self.c_shown.get("level"):
+                # an untouched level moves with the base level, up to the maximum
+                base = num("base")
+                quality = se.QUALITY_NAMES.index(self.c_entries["quality"].get())
+                if (base, quality) != (comp["base"], comp["quality"]):
+                    level = min(base + comp["level"] - comp["base"],
+                                se.max_level(base, quality))
+            others = comp["points_used"] - sum(comp["attrs"].values())
+            used = others + sum(num(n) for n in ATTR_KEYS)
+        except ValueError:
+            self.c_points.set("")                  # half-typed number
+            return
+        total = se.CREATURE_POINTS_PER_LEVEL * (level - 1)
+        self.c_points.set(f"{total - used} / {total}")
+        self.c_points_lbl.configure(
+            foreground=PALETTE["bad" if used > total else "good"])
 
     # ---------------------------------------------------------------- traits
     def fill_traits(self, comp):
@@ -2229,27 +2299,23 @@ class App(tk.Tk):
             return self.c_entries[key].get().strip() if changed(key) else None
 
         attrs = {n: self.c_entries[n].get().strip() for n in ATTR_KEYS if changed(n)}
-        if not any(changed(k) for k, _ in COMP_FIELDS):
+        if not any(changed(k) for k, _ in COMP_FIELDS if k in self.c_entries):
             self.status.set("No companion changes to apply.")
             return
         res = self.run(lambda: se.edit_companion(
             self.text, comp["id"], level=val("level"), attrs=attrs or None,
             resilience=val("resilience"), bond=val("bond"), health=val("health"),
-            available=val("available")))
+            base=val("base"), quality=val("quality"), name=val("name")))
         if res is None:
             return
         new_text, notes = res
-        raise_note = [n for n in notes if n.startswith("Level raised")]
-        if raise_note and not messagebox.askyesno(
-                "Raise level?", raise_note[0] + "\n\nContinue?"):
-            return
         self.text = new_text
         self.refresh_companions()
         self.mark(True)
         self.status.set(f"Updated {comp['name']}.  " + " ".join(notes) +
                         "  (press Save to write the file)")
         if notes:
-            messagebox.showinfo("Adjusted", "\n".join(notes))
+            messagebox.showinfo("Note", "\n\n".join(notes))
 
     def add_companion_dialog(self):
         if self.text is None:
@@ -2274,17 +2340,29 @@ class App(tk.Tk):
         ttk.Label(frm, foreground=PALETTE["muted"], text=(
             "(optional, overrides the list, e.g. /Game/Pawns/Animals/Gecko/BP_Gecko."
             "BP_Gecko_C)")).grid(row=2, column=1, sticky="w", padx=8)
-        ttk.Label(frm, text="Level:").grid(row=3, column=0, sticky="w", pady=4)
-        level = ttk.Entry(frm, width=8)
-        level.grid(row=3, column=1, sticky="w", padx=8)
-        level.insert(0, "1")
+        warn = tk.StringVar(value="")
+        ttk.Label(frm, textvariable=warn, foreground=PALETTE["muted"], wraplength=380,
+                  justify="left").grid(row=3, column=1, sticky="w", padx=8)
         ttk.Label(frm, text="Nickname (optional):").grid(row=4, column=0, sticky="w",
                                                          pady=4)
         nick = ttk.Entry(frm, width=26)
         nick.grid(row=4, column=1, sticky="w", padx=8)
-        ttk.Label(frm, text="Color:").grid(row=5, column=0, sticky="w", pady=4)
+        ttk.Label(frm, text="Quality:").grid(row=5, column=0, sticky="w", pady=4)
+        quality = ttk.Combobox(frm, values=se.QUALITY_NAMES, state="readonly", width=12)
+        quality.grid(row=5, column=1, sticky="w", padx=8)
+        quality.current(0)
+        ttk.Label(frm, text="Base Level:").grid(row=6, column=0, sticky="w", pady=4)
+        base = ttk.Entry(frm, width=8)
+        base.grid(row=6, column=1, sticky="w", padx=8)
+        base.insert(0, "0")
+        ttk.Label(frm, text="Level:").grid(row=7, column=0, sticky="w", pady=4)
+        level = ttk.Entry(frm, width=8)          # empty = base level + 1
+        level.grid(row=7, column=1, sticky="w", padx=8)
+        ttk.Label(frm, foreground=PALETTE["muted"], text="(empty = base + 1)").grid(
+            row=7, column=1, sticky="w", padx=(80, 0))
+        ttk.Label(frm, text="Color:").grid(row=8, column=0, sticky="w", pady=4)
         colorbox = ttk.Combobox(frm, values=["Default"], state="readonly", width=30)
-        colorbox.grid(row=5, column=1, sticky="w", padx=8)
+        colorbox.grid(row=8, column=1, sticky="w", padx=8)
         colorbox.current(0)
 
         def chosen_class():
@@ -2293,6 +2371,7 @@ class App(tk.Tk):
 
         def sync_color(*_):
             """Offer only the presets that apply to the chosen creature (Rust: geckos)."""
+            warn.set(se.species_warning(chosen_class()))
             names = ["Default"] + list(self.preset_table(chosen_class()))
             colorbox.configure(values=names)
             if colorbox.get() not in names:
@@ -2301,10 +2380,10 @@ class App(tk.Tk):
         species.bind("<<ComboboxSelected>>", sync_color)
         custom.bind("<KeyRelease>", sync_color)
         sync_color()
-        ttk.Label(frm, text="Add to:").grid(row=6, column=0, sticky="nw", pady=4)
+        ttk.Label(frm, text="Add to:").grid(row=9, column=0, sticky="nw", pady=4)
         dest = tk.StringVar(value="stable" if full else "party")
         box = ttk.Frame(frm)
-        box.grid(row=6, column=1, sticky="w", padx=8)
+        box.grid(row=9, column=1, sticky="w", padx=8)
         ttk.Radiobutton(
             box, variable=dest, value="party",
             text=f"Party ({party_n}/{se.MAX_PARTY} active)" + ("  - full" if full else ""),
@@ -2316,7 +2395,7 @@ class App(tk.Tk):
             "creatures cost more), so a new companion may not be allowed to follow you "
             "until you free up points. The list holds every creature the game has "
             "reported, including ones you can't normally tame. To add a creature that isn't listed, type its "
-            "internal name. Back up your save first.")).grid(row=7, column=0, columnspan=2,
+            "internal name. Back up your save first.")).grid(row=10, column=0, columnspan=2,
                                                            sticky="w", pady=(10, 0))
 
         def do_add():
@@ -2327,19 +2406,21 @@ class App(tk.Tk):
                 _label, cls, info = choices[species.current()]
             picked = colorbox.get()
             if self.apply_add(cls, info, level.get().strip(), nick.get(), dest.get(),
-                              self.preset_table(cls).get(picked)):
+                              self.preset_table(cls).get(picked),
+                              base.get().strip(), quality.get()):
                 dlg.destroy()
 
         row = ttk.Frame(frm)
-        row.grid(row=8, column=0, columnspan=2, sticky="e", pady=(12, 0))
+        row.grid(row=11, column=0, columnspan=2, sticky="e", pady=(12, 0))
         ttk.Button(row, text="Add", command=do_add).pack(side="left")
         ttk.Button(row, text="Cancel", command=dlg.destroy).pack(side="left", padx=6)
         dlg.grab_set()
 
-    def apply_add(self, cls, info, level, nickname, destination, color=None):
+    def apply_add(self, cls, info, level, nickname, destination, color=None,
+                  base=0, quality=0):
         before = {c["id"] for c in self.comps}
         res = self.run(lambda: se.add_companion(self.text, cls, level, nickname, info,
-                                                destination, color))
+                                                destination, color, base, quality))
         if res is None:
             return False
         self.text, where, notes = res
@@ -2354,14 +2435,27 @@ class App(tk.Tk):
         if any(n.startswith("UNVERIFIED") for n in notes):
             messagebox.showwarning("Unverified creature", "\n".join(
                 n for n in notes if n.startswith("UNVERIFIED")))
+        hints = [n for n in notes
+                 if n in (se.BASE_LEVEL_HINT, se.LEVEL_HINT, se.species_warning(cls))]
+        if hints:
+            messagebox.showinfo("Note", "\n\n".join(hints))
         return True
 
     def duplicate_selected_companion(self):
         comp = self.selected_comp()
         if not comp:
             return
-        before = {c["id"] for c in self.comps}
-        res = self.run(lambda: se.duplicate_companion(self.text, comp["id"]))
+        copy_items = False
+        if comp["inventory"]:
+            copy_items = messagebox.askyesnocancel(
+                "Duplicate inventory?",
+                f"This companion's inventory holds {comp['inventory']} items. Do you "
+                "want to duplicate the inventory as well?\n\nYes: copy the items too\n"
+                "No: the copy gets an empty inventory")
+            if copy_items is None:
+                return
+        res = self.run(lambda: se.duplicate_companion(self.text, comp["id"],
+                                                      with_inventory=copy_items))
         if res is None:
             return
         self.text, new_id, where, notes = res
@@ -2382,6 +2476,8 @@ class App(tk.Tk):
             return
         if not messagebox.askyesno(
                 "Delete companion",
+                (f"This companion's inventory holds {comp['inventory']} items. They "
+                 "will be deleted with it.\n\n" if comp["inventory"] else "") +
                 f"Delete {comp['label']} completely?\n\nIt is removed from the save as "
                 "if it had never existed. This can't be undone, except by not saving "
                 "(or restoring your backup).", icon="warning", default="no"):
@@ -2394,6 +2490,25 @@ class App(tk.Tk):
         self.mark(True)
         self.status.set(f"Deleted {comp['label']}  (press Save to write the file)")
 
+    def move_selected_companion(self):
+        """Summon a stabled companion, or send a summoned one to a stable."""
+        comp = self.selected_comp()
+        if not comp:
+            return
+        to = "stable" if comp["location"] == "party" else "party"
+        res = self.run(lambda: se.move_companion(self.text, comp["id"], to))
+        if res is None:
+            return
+        self.text = res
+        self.refresh_companions()
+        self.mark(True)
+        if self.ctree.exists(comp["id"]):
+            self.ctree.selection_set(comp["id"])
+            self.ctree.see(comp["id"])
+            self.on_comp_select()
+        done = "sent to a stable" if to == "stable" else "summoned into your party"
+        self.status.set(f"{comp['label']}: {done}  (press Save to write the file)")
+
     def revive_selected(self):
         comp = self.selected_comp()
         if not comp:
@@ -2404,8 +2519,23 @@ class App(tk.Tk):
         self.text = res
         self.refresh_companions()
         self.mark(True)
-        self.status.set(f"Revived {comp['name']}: health restored, resilience set to 0, "
-                        "down flag cleared  (press Save to write the file)")
+        self.status.set(f"Revived {comp['name']}: health restored, resilience restored  "
+                        "(press Save to write the file)")
+
+    def revive_all_companions(self):
+        count = len(self.comps)
+        if not count or not messagebox.askyesno(
+                "Heal/Revive All",
+                f"Restore health and resilience of all {count} companions, "
+                "in your party and in the stables?"):
+            return
+        res = self.run(lambda: se.revive_all(self.text))
+        if res is None:
+            return
+        self.text = res
+        self.refresh_companions()
+        self.mark(True)
+        self.status.set(f"Healed/revived {count} companions  (press Save to write the file)")
 
     # ----- faction tab
     def build_faction_tab(self, tab):
